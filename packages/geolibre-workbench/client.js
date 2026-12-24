@@ -45,8 +45,9 @@ window.__ModuleLoader__.load({
     function GeoLibreBody(props) {
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0 })
+      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '' })
       const iframeRef = React.useRef(null)
+      const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
 
       React.useEffect(() => {
@@ -64,6 +65,7 @@ window.__ModuleLoader__.load({
         var stateWaiters = []
         let embedReady = false
         let seqCounter = 0
+        let lastSelection = null
 
         function notifyState(msg) {
           projectState = msg.project
@@ -118,7 +120,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (method === 'getSummary') {
-            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady } })
+            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection } })
             return
           }
           if (!EMBED_METHODS.has(method)) {
@@ -176,6 +178,11 @@ window.__ModuleLoader__.load({
           }
           if (mtype === 'geolibre:error') { set({ error: 'GeoLibre: ' + String(msg.message || 'error') }); return }
           if (msg.source !== 'geolibre') return
+          if (msg.type === 'selectionChanged') {
+            const p = msg.payload || {}
+            lastSelection = { layerId: typeof p.layerId === 'string' ? p.layerId : null, featureIds: Array.isArray(p.featureIds) ? p.featureIds.slice(0, 50) : [] }
+            return
+          }
           if (msg.type === 'ack' && msg.payload) {
             const p = pending.get(msg.payload.requestId)
             if (p) {
@@ -216,9 +223,41 @@ window.__ModuleLoader__.load({
           }
         }
 
+        async function postJson(url, body) {
+          const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+          let data = null
+          try { data = await res.json() } catch (e) { /* ignore */ }
+          if (!res.ok || (data && data.ok === false)) throw new Error((data && (data.message || data.error || data.summary)) || ('HTTP ' + res.status))
+          return data || {}
+        }
+        async function previewHandoff() {
+          set({ handoffPhase: 'loading', handoffError: '', handoffText: '' })
+          try {
+            const d = await postJson('/geolibre-m1/context-preview', { sessionId })
+            set({ handoffPhase: 'preview', handoffText: String(d.text || ''), handoffPack: d.pack || null })
+          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        async function confirmHandoff() {
+          set({ handoffPhase: 'sending', handoffError: '' })
+          try {
+            const d = await postJson('/geolibre-m1/handoff', { sessionId })
+            set({ handoffPhase: 'sent', handoffError: '', handoffText: String((d && d.message) || '已交给 DSH 当前会话。') })
+          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        function cancelHandoff() { set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
+        async function saveViaUi() {
+          set({ saveState: 'saving', saveMessage: '' })
+          try {
+            const d = await postJson('/geolibre-m1/save', { sessionId })
+            set({ saveState: 'saved', saveMessage: '已保存到工作区：' + String((d && d.path) || '') + '（' + String((d && d.bytes) || 0) + ' 字节）' })
+          } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi }
+
         boot()
 
         return () => {
+          actions.current = {}
           alive = false
           window.removeEventListener('message', onMessage)
           for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('workbench tab closed')) }
@@ -242,6 +281,8 @@ window.__ModuleLoader__.load({
         fontSize: 12, lineHeight: '18px', flex: '0 0 auto', flexWrap: 'wrap',
       }
       const dotColor = state.phase === 'connected' ? '#2f9e5b' : state.phase === 'error' ? '#cc3a3a' : '#c99a2e'
+      const actionBtn = { padding: '2px 8px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, lineHeight: '18px' }
+      const panelStyle = { padding: '8px 10px', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))', fontSize: 12, background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.06))', flex: '0 0 auto' }
       return h('div', { 'data-geolibre-workbench': 'm0', style: rootStyle },
         h('div', { style: barStyle },
           h('span', { 'data-geolibre-status': state.phase, 'aria-live': 'polite', style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
@@ -251,8 +292,30 @@ window.__ModuleLoader__.load({
           state.layers !== null ? h('span', { style: { opacity: 0.7 } }, '图层 ' + state.layers) : null,
           state.projectName ? h('span', { style: { opacity: 0.7, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 180 } }, state.projectName) : null,
           state.rev ? h('span', { style: { opacity: 0.5 } }, 'r' + state.rev) : null,
+          h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: 6 } },
+            h('button', { type: 'button', 'data-geolibre-action': 'handoff', onClick: function () { if (actions.current.previewHandoff) actions.current.previewHandoff() }, disabled: state.handoffPhase === 'loading' || state.handoffPhase === 'sending', style: actionBtn },
+              state.handoffPhase === 'sent' ? '已交给 DSH' : '交给 DSH'),
+            h('button', { type: 'button', 'data-geolibre-action': 'save', onClick: function () { if (actions.current.saveViaUi) actions.current.saveViaUi() }, disabled: state.saveState === 'saving', style: actionBtn },
+              state.saveState === 'saving' ? '保存中…' : '保存'),
+          ),
           state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
         ),
+        state.handoffPhase !== 'idle'
+          ? h('div', { role: 'region', 'aria-label': '交给 DSH', style: panelStyle },
+              h('div', { style: { fontWeight: 600, marginBottom: 4 } },
+                state.handoffPhase === 'loading' ? '正在准备上下文…' : state.handoffPhase === 'preview' ? '确认发送给 DSH 当前会话？' : state.handoffPhase === 'sending' ? '正在发送…' : state.handoffPhase === 'sent' ? '已交给 DSH' : '发送失败'),
+              state.handoffText ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '4px 0', maxHeight: 150, overflow: 'auto', font: 'inherit' } }, state.handoffText) : null,
+              state.handoffError ? h('div', { role: 'alert', style: { color: '#cc3a3a' } }, state.handoffError) : null,
+              state.handoffPhase === 'preview'
+                ? h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-confirm', onClick: function () { if (actions.current.confirmHandoff) actions.current.confirmHandoff() }, style: actionBtn }, '确认发送'),
+                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-cancel', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, '取消'))
+                : (state.handoffPhase === 'sent' || state.handoffPhase === 'error'
+                    ? h('button', { type: 'button', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, '关闭')
+                    : null)
+            )
+          : null,
+        state.saveMessage ? h('div', { role: 'status', style: { padding: '4px 10px', fontSize: 12, color: state.saveState === 'error' ? '#cc3a3a' : 'inherit' } }, state.saveMessage) : null,
         state.origin
           ? h('iframe', {
               key: frameKey,

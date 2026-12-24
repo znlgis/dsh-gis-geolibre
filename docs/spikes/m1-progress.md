@@ -1,34 +1,32 @@
-# M1 进度（进行中）：最小可用子集
+# M1 进度（第二轮补齐）
 
-> 日期：2026-12-25 · 状态：M1 子集已端到端验证，M1 其余项见“未完成”。
+> 日期：2026-12-25 · 状态：M1 的 Exit 相关项已补齐并实测；仍有少量计划内项未完成（见下），不宣称 M1 100%。
 
-## 已完成并实测（Desktop，DSH 0.3.0-rc.5 + GeoLibre 3.15.0）
+## 本轮补齐并实测（Desktop，DSH 0.3.0-rc.5 + GeoLibre 3.15.0）
 
-- **客户端**：iframe 改用 `?loading=true&embed=1`，接入 GeoLibre 的 `geolibre:*-project` 项目桥（`geolibre:ready` → `geolibre:request-state` → `geolibre:state`），并保留 embed v2 控制；SSE 通道迁到 `/geolibre-m1/events`、`/geolibre-m1/ack`。状态栏显示连接状态、图层数、项目名与 stateSeq。
-- **工作区根**：新增插件配置 `workspaceRoots`（本轮为仓库根）。`resolveWorkspacePath` 只允许根内相对/绝对路径，越界返回 `E_PERMISSION`。项目保存用同目录临时文件 + `rename` 原子替换。
-- **工具**（新增 5 个；`geolibre_probe` 保留为 M0 回归）：
-  - `geolibre_status`：layer 列表、viewport、renderer、项目名/layer 数/stateSeq、projectPath。
-  - `geolibre_render`：当前视口 PNG 附件（1063×1211、110 KB），返回 `docRevision`（stateSeq）与 viewport。
-  - `geolibre_view`：`set`（bbox 或 center/zoom/bearing/pitch）、`highlight`、`clear`；不写项目文件。setView 为动画，约 2.5 s 后状态更新。
-  - `geolibre_query`：`mode=summary`（要素数、几何类型、字段类型/非空/去重计数/数值 min/max/mean），上限 50000 要素、40 字段。
-  - `geolibre_project`：`save`（默认上次打开路径）、`open`、`reload`（从磁盘重载并重置视口）、`import`（`addData` 导入工作区 GeoJSON，返回新 layerIds），`new` 暂返回 `E_UNSUPPORTED`。
-- **实测片段**：保存 `.m1-roundtrip.geolibre`（14868 B、version 0.2.0、1 层、center [-84,36]/zoom 6）→ 把视口移到 [0,0]/zoom 2 → `reload` 后视口与图层恢复；`import` 后图层 1 → 2；`open` 保存文件后恢复 1 层。
+- **保存确认（用户操作）**：`geolibre_project save` 工具不再直接写盘，改为返回 `E_CONFIRMATION_REQUIRED`，提示由用户点击工作台顶栏“保存”按钮。工作台顶栏新增 `保存` 按钮 → `POST /geolibre-m1/save`（鉴权路由）→ Host 用 `getProjectState` 取脱敏项目、`writeProjectAtomically` 原子写回 `conn.projectPath`；有界状态条显示已保存路径与字节数。实测：点击保存后 `.m1-work.geolibre` mtime 更新、14825 字节，界面显示“已保存到工作区”。
+- **“交给 DSH”（摘要→确认→发送）**：顶栏新增 `交给 DSH` 按钮 → `POST /geolibre-m1/context-preview` 生成有界上下文（项目/stateSeq、可见图层 ≤50、视口、选择 ≤20 个 id 含计数；≤4000 字符；注明地图数据只是数据）→ 在工作台内展示预览 + “确认发送/取消” → `POST /geolibre-m1/handoff` → Host 用 `ctx.agents.get(sessionId)` 取 Agent 并 `agent.inject(UserMessage)`（不唤醒模型，下一次提问时带上）。
+  - 实测：预览面板出现；“确认发送”后界面显示“已交给 DSH”，并在当前会话中出现一条用户消息“[GeoLibre 地图上下文]（用户从地图工作台发送）…”。选择信息来自 embed v2 的 `selectionChanged` 事件（`getSummary` 新增 `selection`；本轮无选中，显示 0 个要素）。
+- **查询 `schema` 模式**：`geolibre_query mode=schema` 返回字段名/类型/非空计数；`summary` 不变；`sql` 仍返回 `E_UNSUPPORTED`。
+- **资源 grant 的 Range**：`/r/<grantId>/<filename>` 支持单段 `Range`（206/416、`accept-ranges: bytes`），JSON/GeoJSON 类型为 `application/json`；过期 410、未知 404。
+- **稳定资源引用（已实现，未实测）**：保存时把 `geoOrigin/r/<grantId>/…` 字符串重写为 `dshgl://workspace/<URL 编码相对路径>` 占位符；`open/reload` 时把占位符解析为新的短期 grant（临时加载副本），校验必须在 `workspaceRoots` 内。样例项目图层是内联 GeoJSON，保存文件未出现 grant URL，因此这条路径未在真实数据上断言。
+- **内存审计**：`auditLog` 记录 `handoff` 与 `save`（时间、会话、动作、路径/字节等），`GET /geolibre-m1/audit` 可读；仅内存、不持久化，工具调用未全部纳入。
+- 顶栏状态：连接状态、图层数、项目名、`r<stateSeq>`（仍是快照计数，不是正式 `docRevision`）。
 
-## 未完成 / 与 M1 计划的差距
+## 仍未完成（M1 计划内）
 
-- 工作台外壳只有一条状态栏（无确认条、预览横幅等；保存无确认 UI）；无 `docRevision`/`viewHash`/dirty 的正式实现（目前只用 stateSeq 计数）。
-- `geolibre_query` 无 SQL/schema 模式、无分页与只读 SQL 校验。
-- `geolibre_render` 无 bbox 目标、无尺寸参数生效、无 `loading=true` 就绪信号读取与超时/取消；`includeLegend` 未做。
-- 无 “交给 DSH” 上下文交接、无地图卡片（可点击打开工作台）、无审计/操作记录、无权限分级确认、无撤销。
-- 资源 grant 未做 Range/过期/续期（仅简单 15 分钟签发的 GET）；项目文件内未做 `dshgl://workspace/…` 占位符重写（保存的 URL 仍含临时 grant 或原数据）。
-- 未做双会话/双 tab 隔离回归；仅单会话验证。
-- `geolibre_project open/reload` 走官方 embed v2 `loadProject(url)`（grant URL 现带文件名后缀，便于 `addData` 格式识别）；未做 `expectedSavedHash` 校验/冲突处理。
-- 主题/locale 同步、键盘可达性未验证。
+- 正式 `docRevision / savedRevision / viewHash / dirty` 模型与跨保存/应用修订冲突（当前只有 `stateSeq` 计数；dirty 未跟踪）。
+- `geolibre_render`：`bbox` 目标、`width/height` 真正生效、`loading=true` `data-geolibre-load-state` 读取、超时/取消（工具 `exec.signal`）与 `includeLegend`。
+- 可点击的“地图卡片”：目前地图 PNG 仍作为工具结果的图片附件 + 文本；未有回到工作台的卡片式 UI 入口（工作台可由右侧栏 tab 或聊天输入区 GeoLibre 地图按钮打开）。
+- `geolibre_query` 的只读 SQL 模式与分页/取消。
+- 双会话 / 双 tab 隔离回归（本轮仍是单会话验证）。
+- grant 的过期/续期/越界实测与占位符真实数据回归。
+- 主题 / locale 同步、键盘可达性未验证。
+- 骨架级审计 UI（仅内存路由，无“操作记录”面板）；`geolibre_project new` 仍不支持。
 
-## 下一步建议顺序
+## 建议下一轮顺序
 
-1. 双会话隔离回归；dirty 与 revision 的正式语义（M2 起）。
-2. 稳定资源引用映射（dshgl://workspace 占位符）与 grant 的 Range/过期。
-3. 地图卡片与 “交给 DSH” v1（M1-8/M1-9）。
-4. `geolibre_query` 的 schema/SQL 只读模式与分页。
-5. 工作台确认条与权限分级（M2）。
+1. 双会话隔离回归；正式 revision/dirty（M2 的一部分前置）。
+2. render 的 bbox/就绪/取消；只读 SQL 查询（借助 GeoLibre SQL 工作区或受限自实现）。
+3. 可点击地图卡片（DSH 工具呈现器公共入口需先确认）。
+4. 占位符 + Range 的真实数据回归与 grant 过期测试。
