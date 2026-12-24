@@ -302,6 +302,7 @@ window.__ModuleLoader__.load({
           return data || {}
         }
         async function previewHandoff() {
+          handoffIsOpen = true
           set({ handoffPhase: 'loading', handoffError: '', handoffText: '' })
           try {
             const d = await postJson('/geolibre-m1/context-preview', { sessionId })
@@ -312,11 +313,15 @@ window.__ModuleLoader__.load({
           set({ handoffPhase: 'sending', handoffError: '' })
           try {
             const d = await postJson('/geolibre-m1/handoff', { sessionId })
+            handoffIsOpen = true
             set({ handoffPhase: 'sent', handoffError: '', handoffText: String((d && d.message) || '已交给 DSH 当前会话。') })
           } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
         }
-        function cancelHandoff() { set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
+        function cancelHandoff() { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
         let auditIsOpen = false
+        let handoffIsOpen = false
+        function onKeyDown(e) { if (e.key !== 'Escape') return; if (handoffIsOpen) { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) } else if (auditIsOpen) { auditIsOpen = false; set({ auditOpen: false, auditError: '' }) } }
+        window.addEventListener('keydown', onKeyDown)
         async function loadAudit() {
           try {
             const res = await fetch('/geolibre-m1/audit?sessionId=' + encodeURIComponent(sessionId || ''), { credentials: 'same-origin', headers: { accept: 'application/json' } })
@@ -343,6 +348,7 @@ window.__ModuleLoader__.load({
 
         return () => {
           actions.current = {}
+          window.removeEventListener('keydown', onKeyDown)
           alive = false
           window.removeEventListener('message', onMessage)
           for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('workbench tab closed')) }
@@ -492,7 +498,9 @@ window.__ModuleLoader__.load({
           const initial = ctx.locale.getLocale()
           LANG = String(initial && initial.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
           ctx.effect(function () {
-            return ctx.locale.subscribe(function (snap) {
+            // LocaleRuntime.subscribe(fn: () => void) passes NO argument: read the current snapshot.
+            return ctx.locale.subscribe(function () {
+              const snap = ctx.locale.getLocale()
               LANG = String(snap && snap.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
               for (const fn of [...LANG_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
             })

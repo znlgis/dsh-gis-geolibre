@@ -108,3 +108,11 @@
 - **接入 DSH locale 服务**：Client 插件 `inject` 增加 `locale`；`apply` 读 `ctx.locale.getLocale().active`（以 `en` 开头则英文，否则中文）并 `ctx.locale.subscribe` 监听切换，经模块级 `LANG_LISTENERS` 触发 `GeoLibreBody` 重渲染。已用 `t2(zh,en)` 翻译顶栏状态（已连接 DSH / Connected to DSH 等）、主要按钮（交给 DSH / Send to DSH、保存 / Save、操作记录 / Activity）、handoff 与审计面板的标题/按钮/aria-label。未翻译：更深的错误文案、handoff 正文、图例标题、卡片说明等。
 - 重载后插件 fiberPhase 仍 `active`（`locale` 服务解析成功），中文界面正常显示。
 - **未实测英文切换**：没有在本轮通过 DSH 设置实际切到 English；英文文案仅按 `getLocale().active` 分支实现，未验证。主题（深/浅色）、键盘可达性（Tab 顺序/Esc）、真实取消、完整 SQL 方言、保存冲突弹窗仍未做。
+
+## 第十轮（英文切换实测 + Escape 关闭面板）
+
+- **locale 订阅 bug 修复（用户把 DSH 设为 English 后发现）**：`LocaleRuntime.subscribe(fn: () => void)` 的回调**不传参数**，此前我们把手写的 `snap` 参数当成 snapshot（恒为 undefined → active 读到空 → 回落到 zh），所以切到英文后仍显示中文。已改为在回调里 `ctx.locale.getLocale()` 读取当前快照。
+- **英文实测通过**：重载后顶栏显示 `Connected to DSH`、按钮 `Send to DSH / Save / Activity`；无障碍树确认 Button "Send to DSH"、Button "Activity"、Text "Connected to DSH"；展开 Activity 面板看到 `Activity (this session, last 100, memory only) / Refresh / Close / Hide log`，全部英文。**未翻译的深层文案仍为中文**（状态 detail、图层数 `图层 1`、handoff 正文、错误文案等）。
+- **Escape 关闭面板（已实测）**：在工作台 body 加 `window` keydown Escape：优先关 handoff 预览/结果，其次关 Activity 面板。实测打开 Activity 后按 Escape，面板关闭且按钮回到 `Activity`。限制：焦点在跨源 GeoLibre iframe 里时 Escape 不会冒泡到父文档，只在 DSH 外壳按键时生效。
+- **键盘可达性**：仍未做完整 Tab 顺序/焦点陷阱/读屏专项；本轮只验证了按钮可经无障碍 `Invoke`/`ExpandCollapse` 激活、Escape 可关面板。
+- 主题深/浅色、真实取消、完整 SQL 方言、保存冲突弹窗仍未做。
