@@ -42,3 +42,16 @@
   4. 切回会话 1 后工作台自动重连，`geolibre_status` 返回 connected:true、project “Python authoring round trip”、1 层。
 - **已知行为/限制**：DSH 在切走会话时会卸载该会话的右栏 tab（keepMounted 默认 false），其 SSE 连接随之关闭，所以**已连接的 tab 不会跨会话同时在线**；需要切回重新连接。为避免切回瞬间工具拿到尚未加载完的空项目，Client 现在等收到首个 `geolibre:state` 快照后才建立 SSE 工具通道（`startChannel` 前 `await requestProjectState(8000)`）。
 - 测试留下的新会话（“请只回复 OK，不要调用任何工具。”）仍在侧边栏；没有删除它。
+
+## 第四轮（修订语义 + bbox 截图 + 取消）
+
+- **修订模型（Host 端，实测）**：`geolibre_status` 现在返回 `docRevision`、`savedRevision`、`viewHash`、`savedViewHash`、`dirty`。
+  - `docRevision`：对 `getProjectState` 快照去掉 `mapView` 与 `selectedLayerId` 后的 JSON 做 sha256（前 16 位），哈希变化即 +1；初始为 1。`viewHash`：只对 center/zoom/bearing/pitch 做指纹（数值四舍五入 5 位，**不含由容器尺寸推导的 bbox**，否则面板宽度变化会误报 dirty）。
+  - `open/reload` 后重置并设 `docRevision = savedRevision = 1`、`dirty = false`，同时记 `savedViewHash`。
+  - `dirty` = `docRevision !== savedRevision` 或 `viewHash !== savedViewHash`。
+  - 实测：open 后 doc=1/saved=1/dirty=false；`geolibre_view set` 新视口后 dirty=true（viewHash 变化）；点击顶栏“保存”按钮后 savedViewHash=viewHash、dirty=false；`geolibre_project import` 临时 GeoJSON 后 doc=2/saved=1/dirty=true；再点“保存”后 doc=2/saved=2/dirty=false，保存文件含 2 层与当前视口。
+  - 限制：`docRevision` 是“内容哈希变化次数”的近似，不是持久化 ID；`getSummary` 的 `stateSeq` 仍保留为原始快照计数（顶栏 `rN` 仍显示它）；没有基于 expectedDocRevision 的冲突拒绝、也没有跨 Host 重载的持久化修订。
+- **`geolibre_render target=bbox`（实测）**：校验 bbox 为 4 个有限数字 → 记下当前视口 → `setView {bbox}` → 等 2.5s → `exportImage` 存 PNG → `setView` 恢复原 center/zoom/bearing/pitch → 等 2.5s。实测 bbox [-91,30,-77,42] 返回 1063×1181 PNG（1,536,100 B），视口恢复到之前 zoom 14 的位置。返回中带 `bbox` 与 `docRevision`/`dirty`。bbox fit 会因图层 padding 比目标略大（如返回 viewport bbox −92.7…−75.3），属正常 fitBounds 行为。
+- **取消**：`callClient` 支持 `AbortSignal`（`exec.signal`），`geolibre_render` 的等待/请求可被中止返回 `E_CANCELLED`；已实现，但本轮未做真实取消的实测。
+- 未做：`width/height` 生效、`loading=true` 的 `data-geolibre-load-state` 就绪信号、`includeLegend`。
+- 备注：`set_plugin` 重载后 Host 的 loopback 端口变化，旧 iframe 内页面会因跨源无法 `loadProject`（CORS 报错）；必须关闭并重新打开 GeoLibre 工作台 tab。重载后当轮 SDK 工具名会短暂缺失（下一模型步恢复）。

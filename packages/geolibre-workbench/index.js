@@ -13,7 +13,7 @@
  * services (webServer, tools, attachments) and Node built-ins.
  */
 import http from 'node:http'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat, readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -287,6 +287,41 @@ export async function apply(ctx, config = {}) {
   }, 20000)
   if (ssePing.unref) ssePing.unref()
 
+  function roundViewValue(v) { return typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(5)) : v }
+  function viewFingerprint(vp) {
+    if (!vp) return ''
+    // bbox is derived from the container geometry (resizing the side pane changes it), so it is
+    // not part of view identity: only the stored mapView fields center/zoom/bearing/pitch count.
+    const pick = { center: Array.isArray(vp.center) ? vp.center.map(roundViewValue) : null, zoom: roundViewValue(vp.zoom), bearing: roundViewValue(vp.bearing ?? 0), pitch: roundViewValue(vp.pitch ?? 0) }
+    return createHash('sha256').update(JSON.stringify(pick)).digest('hex').slice(0, 16)
+  }
+  function documentFingerprint(project) {
+    if (!project || typeof project !== 'object') return ''
+    const clone = { ...project }
+    delete clone.mapView
+    delete clone.selectedLayerId
+    return createHash('sha256').update(JSON.stringify(clone)).digest('hex').slice(0, 16)
+  }
+  async function syncRevision(conn, state) {
+    let s = state
+    if (!s) { try { s = await callClient(conn, 'getProjectState', {}, 15000) } catch (err) { return null } }
+    const project = s && s.project
+    if (!project) return null
+    const docHash = documentFingerprint(project)
+    if (!conn.docRevision) {
+      conn.docRevision = 1
+      conn.docSnapshotHash = docHash
+    } else if (docHash !== conn.docSnapshotHash) {
+      conn.docSnapshotHash = docHash
+      conn.docRevision += 1
+    }
+    const vp = project.mapView
+    if (vp) conn.viewHash = viewFingerprint(vp)
+    if (!conn.savedRevision) conn.savedRevision = conn.docRevision
+    if (!conn.savedViewHash) conn.savedViewHash = conn.viewHash
+    return { docRevision: conn.docRevision, savedRevision: conn.savedRevision, viewHash: conn.viewHash, savedViewHash: conn.savedViewHash, dirty: conn.docRevision !== conn.savedRevision || conn.viewHash !== conn.savedViewHash, stateSeq: s.seq ?? null }
+  }
+
   function findConnection(sessionId) {
     let best = null
     for (const conn of connections.values()) {
@@ -296,19 +331,28 @@ export async function apply(ctx, config = {}) {
     return best
   }
 
-  function callClient(conn, method, params, timeoutMs = cfg.requestTimeoutMs) {
+  function callClient(conn, method, params, timeoutMs = cfg.requestTimeoutMs, signal) {
     return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) { reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })); return }
       const requestId = randomUUID()
+      const onAbort = () => {
+        conn.pending.delete(requestId)
+        clearTimeout(timer)
+        reject(Object.assign(new Error('Cancelled while waiting for ' + method), { code: 'E_CANCELLED' }))
+      }
       const timer = setTimeout(() => {
         conn.pending.delete(requestId)
+        if (signal) signal.removeEventListener('abort', onAbort)
         reject(Object.assign(new Error('Workbench did not answer ' + method + ' within ' + timeoutMs + ' ms'), { code: 'E_TIMEOUT' }))
       }, timeoutMs)
-      conn.pending.set(requestId, { resolve, reject, timer, method })
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+      conn.pending.set(requestId, { resolve, reject, timer, method, signal, onAbort })
       try {
         conn.res.write('event: request\ndata: ' + JSON.stringify({ requestId, method, params: params ?? {} }) + '\n\n')
       } catch (err) {
         clearTimeout(timer)
         conn.pending.delete(requestId)
+        if (signal) signal.removeEventListener('abort', onAbort)
         reject(Object.assign(new Error('Failed to write to workbench channel'), { code: 'E_NOT_CONNECTED' }))
       }
     })
@@ -339,7 +383,7 @@ export async function apply(ctx, config = {}) {
     })
     res.write('retry: 2000\n\n')
 
-    const conn = { clientId, sessionId, res, pending: new Map(), lastSeenAt: Date.now(), projectPath: null }
+    const conn = { clientId, sessionId, res, pending: new Map(), lastSeenAt: Date.now(), projectPath: null, docRevision: 0, savedRevision: 0, viewHash: '', savedViewHash: '', docSnapshotHash: '' }
     connections.set(clientId, conn)
     res.write('event: hello\ndata: ' + JSON.stringify({ clientId, sessionId, geoOrigin }) + '\n\n')
 
@@ -450,9 +494,11 @@ export async function apply(ctx, config = {}) {
       const state = await callClient(conn, 'getProjectState', {}, 15000)
       const project = state?.project
       if (!project || typeof project !== 'object') { sendJson(res, 422, { ok: false, message: 'No project state available from GeoLibre' }); return }
+      const revision = await syncRevision(conn, state)
       const bytes = await writeProjectAtomically(conn.projectPath, project)
-      audit({ sessionId: conn.sessionId, action: 'save', path: relativeWorkspacePath(conn.projectPath), bytes })
-      sendJson(res, 200, { ok: true, path: relativeWorkspacePath(conn.projectPath), bytes })
+      if (revision) { conn.savedRevision = conn.docRevision; conn.savedViewHash = conn.viewHash }
+      audit({ sessionId: conn.sessionId, action: 'save', path: relativeWorkspacePath(conn.projectPath), bytes, docRevision: conn.docRevision })
+      sendJson(res, 200, { ok: true, path: relativeWorkspacePath(conn.projectPath), bytes, docRevision: conn.docRevision, savedRevision: conn.savedRevision, dirty: false })
     } catch (err) { sendJson(res, 500, { ok: false, message: String(err?.message ?? err) }) }
   }
 
@@ -589,7 +635,7 @@ export async function apply(ctx, config = {}) {
   const statusTool = {
     name: 'geolibre_status',
     host: 'independent',
-    description: 'Read the state of the GeoLibre workbench connected to this session: layers, viewport, renderer, project name/layer count and whether a project file is associated. No map changes.',
+    description: 'Read the state of the GeoLibre workbench connected to this session: layers, viewport, renderer, project name/layer count, whether a project file is associated, and revision state (docRevision, savedRevision, viewHash, savedViewHash, dirty). No map changes.',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
     output: genericOutput,
     async execute(_args, exec) {
@@ -598,7 +644,9 @@ export async function apply(ctx, config = {}) {
         const [layers, viewport, renderer, summary] = await Promise.all([
           callClient(r.conn, 'listLayers', {}), callClient(r.conn, 'getViewport', {}), callClient(r.conn, 'getRenderer', {}).catch(() => undefined), callClient(r.conn, 'getSummary', {}).catch(() => undefined),
         ])
+        const revision = await syncRevision(r.conn)
         return {
+          ...(revision ? { docRevision: revision.docRevision, savedRevision: revision.savedRevision, viewHash: revision.viewHash, savedViewHash: revision.savedViewHash, dirty: revision.dirty } : {}),
           ok: true, connected: true, sessionId: r.sessionId,
           summary: 'GeoLibre workbench: ' + (Array.isArray(layers) ? layers.length : '?') + ' layer(s).',
           layers: Array.isArray(layers) ? layers.map(l => ({ id: l.id, name: l.name, type: l.type, visible: l.visible })) : layers,
@@ -613,9 +661,10 @@ export async function apply(ctx, config = {}) {
   const renderTool = {
     name: 'geolibre_render',
     host: 'independent',
-    description: 'Capture a PNG of the current GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. M1 subset: only the current viewport; bbox and custom sizes are not supported yet.',
+    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height are advisory in M1; cancellation via the execution signal is supported.',
     parameters: { type: 'object', additionalProperties: false, properties: {
-      target: { type: 'string', enum: ['viewport', 'bbox'], description: 'Only viewport is supported in this M1 subset.' },
+      target: { type: 'string', enum: ['viewport', 'bbox'], description: 'viewport (default) or bbox.' },
+      bbox: { type: 'array', items: { type: 'number' }, description: '[west, south, east, north]; required for target=bbox.' },
       width: { type: 'number', description: 'Requested image width; currently advisory only (actual capture follows the workbench viewport).' },
       height: { type: 'number', description: 'Requested image height; currently advisory only.' },
     } },
@@ -627,16 +676,36 @@ export async function apply(ctx, config = {}) {
     async execute(args, exec) {
       const r = requireConn(exec); if (r.error) return r.error
       const target = args?.target ?? 'viewport'
-      if (target !== 'viewport') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_render only supports target=viewport in this M1 subset.', message: 'bbox rendering is not supported yet.' }
+      const signal = exec?.signal
+      const sleep = (ms) => new Promise((resolve, reject) => {
+        if (signal && signal.aborted) { reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })); return }
+        const t = setTimeout(resolve, ms)
+        if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })) }, { once: true })
+      })
       try {
-        const dataUrl = await callClient(r.conn, 'exportImage', {}, 60000)
+        let bbox = null
+        let previousView = null
+        if (target === 'bbox') {
+          if (!Array.isArray(args?.bbox) || args.bbox.length !== 4 || args.bbox.some(v => typeof v !== 'number' || !Number.isFinite(v))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render target=bbox needs bbox [west, south, east, north].' }
+          previousView = await callClient(r.conn, 'getViewport', {}, 15000, signal)
+          bbox = args.bbox
+          await callClient(r.conn, 'setView', { bbox }, 15000, signal)
+          await sleep(2500)
+        }
+        const dataUrl = await callClient(r.conn, 'exportImage', {}, 60000, signal)
         if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) throw Object.assign(new Error('exportImage did not return a PNG data URL'), { code: 'E_VALIDATION' })
         const png = Buffer.from(dataUrl.slice('data:image/png;base64,'.length), 'base64')
         const stamp = new Date().toISOString().replace(/[:.]/g, '-')
         const [shot] = await ctx.attachments.saveImages([{ data: png, mediaType: 'image/png', name: 'geolibre-map-' + stamp + '.png' }])
         const summary = await callClient(r.conn, 'getSummary', {}).catch(() => undefined)
         const viewport = await callClient(r.conn, 'getViewport', {}).catch(() => undefined)
-        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map: ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: summary?.stateSeq ?? null, viewport: viewport ?? null, ...((args?.width || args?.height) ? { note: 'width/height are advisory in this M1 subset' } : {}) }
+        if (target === 'bbox' && previousView) {
+          const restore = { center: previousView.center, zoom: previousView.zoom, bearing: previousView.bearing ?? 0, pitch: previousView.pitch ?? 0 }
+          await callClient(r.conn, 'setView', restore, 15000).catch(() => {})
+          await sleep(2500)
+        }
+        const revision = await syncRevision(r.conn).catch(() => null)
+        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...((args?.width || args?.height) ? { note: 'width/height are advisory in this M1 subset' } : {}) }
       } catch (err) { return toolError(r.sessionId, err) }
     },
   }
@@ -666,7 +735,10 @@ export async function apply(ctx, config = {}) {
           if (Array.isArray(args.bbox) && args.bbox.length === 4) { delete payload.center; delete payload.zoom; payload.bbox = args.bbox }
           if (Object.keys(payload).length === 0) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_view set needs bbox or center/zoom.' }
           await callClient(r.conn, 'setView', payload)
-          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'View updated.', viewport: await callClient(r.conn, 'getViewport', {}) }
+          await new Promise(resolve => setTimeout(resolve, 2500))
+          const vp = await callClient(r.conn, 'getViewport', {})
+          const revision = await syncRevision(r.conn).catch(() => null)
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'View updated.', viewport: vp, ...(revision ? { docRevision: revision.docRevision, viewHash: revision.viewHash, dirty: revision.dirty } : {}) }
         }
         if (action === 'highlight') {
           if (typeof args.layerId !== 'string' || !args.layerId) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_view highlight needs layerId.' }
@@ -723,8 +795,12 @@ export async function apply(ctx, config = {}) {
           const grant = mintGrant(projectUrl)
           await callClient(r.conn, 'loadProject', { url: grant.url }, 60000)
           r.conn.projectPath = target
+          r.conn.docRevision = 0; r.conn.savedRevision = 0; r.conn.viewHash = ''; r.conn.savedViewHash = ''; r.conn.docSnapshotHash = ''
+          await new Promise(resolve => setTimeout(resolve, 800))
+          const revision = await syncRevision(r.conn).catch(() => null)
+          if (revision) { r.conn.savedRevision = r.conn.docRevision; r.conn.savedViewHash = r.conn.viewHash; revision.savedRevision = r.conn.savedRevision; revision.dirty = false }
           const layers = await callClient(r.conn, 'listLayers', {}).catch(() => null)
-          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Opened ' + relativeWorkspacePath(target) + ' (' + (parsed.name || 'unnamed') + ').', opened: true, path: relativeWorkspacePath(target), name: parsed.name || null, layers: Array.isArray(layers) ? layers.map(l => ({ id: l.id, name: l.name, type: l.type, visible: l.visible })) : null }
+          return { ok: true, connected: true, sessionId: r.sessionId, ...(revision ? { docRevision: revision.docRevision, savedRevision: revision.savedRevision, dirty: revision.dirty } : {}), summary: 'Opened ' + relativeWorkspacePath(target) + ' (' + (parsed.name || 'unnamed') + ').', opened: true, path: relativeWorkspacePath(target), name: parsed.name || null, layers: Array.isArray(layers) ? layers.map(l => ({ id: l.id, name: l.name, type: l.type, visible: l.visible })) : null }
         }
         if (action === 'import') {
           const target = resolveWorkspacePath(args?.path)
