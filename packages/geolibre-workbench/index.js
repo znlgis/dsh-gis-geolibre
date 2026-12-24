@@ -496,6 +496,11 @@ export async function apply(ctx, config = {}) {
       const project = state?.project
       if (!project || typeof project !== 'object') { sendJson(res, 422, { ok: false, message: 'No project state available from GeoLibre' }); return }
       const revision = await syncRevision(conn, state)
+      const expected = body?.expectedDocRevision
+      if (expected !== undefined && expected !== null && Number(expected) !== conn.docRevision) {
+        audit({ sessionId: conn.sessionId, action: 'save-conflict', expectedDocRevision: Number(expected), docRevision: conn.docRevision })
+        sendJson(res, 409, { ok: false, code: 'E_REVISION_CONFLICT', message: '项目在预览之后已变化（当前 docRevision ' + conn.docRevision + '，期望 ' + Number(expected) + '）；本次保存已拒绝。请重新查看状态后重试。', docRevision: conn.docRevision, savedRevision: conn.savedRevision }); return
+      }
       const bytes = await writeProjectAtomically(conn.projectPath, project)
       if (revision) { conn.savedRevision = conn.docRevision; conn.savedViewHash = conn.viewHash }
       audit({ sessionId: conn.sessionId, action: 'save', path: relativeWorkspacePath(conn.projectPath), bytes, docRevision: conn.docRevision })
@@ -503,7 +508,12 @@ export async function apply(ctx, config = {}) {
     } catch (err) { sendJson(res, 500, { ok: false, message: String(err?.message ?? err) }) }
   }
 
-  async function handleAuditRoute(req, res) { sendJson(res, 200, { ok: true, entries: auditLog.slice(-100) }) }
+  async function handleAuditRoute(req, res) {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const sid = u.searchParams.get('sessionId')
+    const entries = (sid ? auditLog.filter(e => e.sessionId === sid) : auditLog).slice(-100)
+    sendJson(res, 200, { ok: true, entries })
+  }
 
   async function handleStatusRoute(req, res) {
     sendJson(res, 200, {
@@ -780,12 +790,15 @@ export async function apply(ctx, config = {}) {
   const projectTool = {
     name: 'geolibre_project',
     host: 'independent',
-    description: 'Work with the .geolibre project of the connected GeoLibre workbench. Actions: open (load a project file from the workspace), reload (reopen the last path), import (load a workspace data file as a new layer via addData). save is deliberately gated: it returns E_CONFIRMATION_REQUIRED and the user must click the Save button in the workbench header (persistent writes are never approved by the model).',
+    description: 'Work with the .geolibre project of the connected GeoLibre workbench. Actions: open (load a project file from the workspace), reload (reopen the last path), import (load a workspace data file as a new layer via addData), new (create an empty .geolibre project from the current project settings at a new path; never overwrites). save is deliberately gated: it returns E_CONFIRMATION_REQUIRED and the user must click the Save button in the workbench header (persistent writes are never approved by the model). open/reload/new refuse to discard unsaved changes (E_UNSAVED_CHANGES) unless force:true.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       action: { type: 'string', enum: ['save', 'open', 'reload', 'import', 'new'], description: 'Project action.' },
       path: { type: 'string', description: 'Workspace-relative (or absolute inside a workspace root) path. Required for open/import/save (unless a project was already opened).' },
       fit: { type: 'boolean', description: 'For import: fit the map to imported data (default true).' },
       dataType: { type: 'string', description: 'For import: optional GeoLibre dataType hint.' },
+      name: { type: 'string', description: 'For new: project name (default Untitled Project).' },
+      force: { type: 'boolean', description: 'For open/reload/new: discard unsaved changes (dirty workbench) instead of returning E_UNSAVED_CHANGES.' },
+      expectedDocRevision: { type: 'number', description: 'For a user-confirmed save route: expected docRevision; mismatch returns E_REVISION_CONFLICT.' },
     } },
     output: genericOutput,
     async execute(args, exec) {
@@ -793,12 +806,20 @@ export async function apply(ctx, config = {}) {
       const action = args?.action
       try {
         if (action === 'save') {
+          if (typeof args?.expectedDocRevision === 'number') {
+            const st = await syncRevision(r.conn).catch(() => null)
+            if (st && Number(args.expectedDocRevision) !== st.docRevision) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_REVISION_CONFLICT', summary: '项目在预览之后已变化（当前 docRevision ' + st.docRevision + '，期望 ' + Number(args.expectedDocRevision) + '）；未保存。请重新读取状态。', docRevision: st.docRevision }
+          }
           return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_CONFIRMATION_REQUIRED', summary: '保存是持久化写入，需由用户在 GeoLibre 工作台顶栏点击“保存”按钮确认（Host 路由 /geolibre-m1/save）。请告知用户点击保存；工具不能代批。', retryable: false }
         }
         if (action === 'open' || action === 'reload') {
           const target = action === 'reload' ? r.conn.projectPath : resolveWorkspacePath(args?.path)
           if (!target) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_project ' + action + ' needs path (or a previously opened project).' }
           if (action === 'reload') resolveWorkspacePath(target)
+          await syncRevision(r.conn).catch(() => null)
+          if (r.conn.docRevision && (r.conn.docRevision !== r.conn.savedRevision || r.conn.viewHash !== r.conn.savedViewHash) && args?.force !== true) {
+            return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSAVED_CHANGES', summary: '当前工作台有未保存的修改（docRevision ' + r.conn.docRevision + '，savedRevision ' + r.conn.savedRevision + '）。请先在顶栏点“保存”，或显式传 force:true 放弃这些修改后再 ' + action + '。', docRevision: r.conn.docRevision, savedRevision: r.conn.savedRevision }
+          }
           const raw = await readFile(target, 'utf8').catch(() => { throw Object.assign(new Error('File not found: ' + relativeWorkspacePath(target)), { code: 'E_VALIDATION' }) })
           let parsed
           try { parsed = JSON.parse(raw) } catch { throw Object.assign(new Error('Not valid JSON: ' + relativeWorkspacePath(target)), { code: 'E_VALIDATION' }) }
@@ -830,7 +851,34 @@ export async function apply(ctx, config = {}) {
           const ids = await callClient(r.conn, 'addData', payload, 120000)
           return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Imported ' + relativeWorkspacePath(target) + ' (' + (Array.isArray(ids) ? ids.length : '?') + ' new layer(s)).', imported: true, layerIds: ids, path: relativeWorkspacePath(target), grantUrl: grant.url, grantExpiresAt: new Date(grants.get(grant.id).expiresAt).toISOString() }
         }
-        if (action === 'new') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_project new is not supported in this M1 subset.' }
+        if (action === 'new') {
+          const target = resolveWorkspacePath(args?.path)
+          await syncRevision(r.conn).catch(() => null)
+          if (r.conn.docRevision && (r.conn.docRevision !== r.conn.savedRevision || r.conn.viewHash !== r.conn.savedViewHash) && args?.force !== true) {
+            return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSAVED_CHANGES', summary: '当前工作台有未保存的修改；先在顶栏点“保存”，或显式传 force:true 后再 new。' }
+          }
+          const exists = await stat(target).catch(() => null)
+          if (exists) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_EXISTS', summary: '目标文件已存在，不会覆盖：' + relativeWorkspacePath(target) }
+          const state = await callClient(r.conn, 'getProjectState', {}, 15000)
+          const current = state?.project
+          if (!current || typeof current !== 'object') throw Object.assign(new Error('No project state available from GeoLibre'), { code: 'E_VALIDATION' })
+          const fresh = JSON.parse(JSON.stringify(current))
+          fresh.name = typeof args?.name === 'string' && args.name.trim() ? args.name.trim() : 'Untitled Project'
+          fresh.layers = []
+          if (Array.isArray(fresh.selectedLayerIds)) fresh.selectedLayerIds = []
+          delete fresh.selectedLayerId
+          await mkdir(path.dirname(target), { recursive: true })
+          let bytes
+          try { const json = JSON.stringify(fresh, null, 2) + '\n'; await writeFile(target, json, { encoding: 'utf8', flag: 'wx' }); bytes = json.length } catch (err) { if (err && err.code === 'EEXIST') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_EXISTS', summary: '目标文件已存在，不会覆盖：' + relativeWorkspacePath(target) }; throw err }
+          const grant = mintGrant(target)
+          await callClient(r.conn, 'loadProject', { url: grant.url }, 60000)
+          r.conn.projectPath = target
+          r.conn.docRevision = 0; r.conn.savedRevision = 0; r.conn.viewHash = ''; r.conn.savedViewHash = ''; r.conn.docSnapshotHash = ''
+          await new Promise(resolve => setTimeout(resolve, 800))
+          const revision = await syncRevision(r.conn).catch(() => null)
+          if (revision) { r.conn.savedRevision = r.conn.docRevision; r.conn.savedViewHash = r.conn.viewHash; revision.savedRevision = r.conn.savedRevision; revision.dirty = false }
+          return { ok: true, connected: true, sessionId: r.sessionId, ...(revision ? { docRevision: revision.docRevision, savedRevision: revision.savedRevision, dirty: false } : {}), summary: 'Created new empty project at ' + relativeWorkspacePath(target) + ' (' + bytes + ' bytes, 0 layers).', created: true, path: relativeWorkspacePath(target), name: fresh.name, bytes, docRevision: revision?.docRevision ?? null }
+        }
         return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'Unknown geolibre_project action.' }
       } catch (err) { return toolError(r.sessionId, err) }
     },
@@ -893,6 +941,27 @@ export async function apply(ctx, config = {}) {
     },
   }
 
+  function summarizeAuditArgs(args) {
+    if (!args || typeof args !== 'object') return ''
+    const out = {}
+    for (const k of ['action', 'target', 'layerId', 'mode', 'path', 'width', 'height', 'includeLegend', 'force', 'expectedDocRevision']) { if (args[k] !== undefined) out[k] = typeof args[k] === 'string' ? String(args[k]).slice(0, 80) : args[k] }
+    if (args.sql) out.sql = String(args.sql).slice(0, 120)
+    return JSON.stringify(out)
+  }
+  function withAudit(tool) {
+    return { ...tool, async execute(args, exec) {
+      const startedAt = Date.now()
+      try {
+        const result = await tool.execute(args, exec)
+        audit({ sessionId: exec?.agent?.id ?? null, action: 'tool:' + tool.name, args: summarizeAuditArgs(args), ok: !!(result && result.ok !== false), code: (result && result.code) || null, ms: Date.now() - startedAt })
+        return result
+      } catch (err) {
+        audit({ sessionId: exec?.agent?.id ?? null, action: 'tool:' + tool.name, args: summarizeAuditArgs(args), ok: false, code: 'E_THROWN', ms: Date.now() - startedAt })
+        throw err
+      }
+    } }
+  }
+
   ctx.effect(() => {
     const disposers = []
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/events', auth: 'required', handler: handleEventsRoute }))
@@ -903,12 +972,12 @@ export async function apply(ctx, config = {}) {
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/handoff', auth: 'required', handler: handleHandoffRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/save', auth: 'required', handler: handleSaveRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/audit', auth: 'required', handler: handleAuditRoute }))
-    disposers.push(ctx.tools.register(probeTool))
-    disposers.push(ctx.tools.register(statusTool))
-    disposers.push(ctx.tools.register(renderTool))
-    disposers.push(ctx.tools.register(viewTool))
-    disposers.push(ctx.tools.register(projectTool))
-    disposers.push(ctx.tools.register(queryTool))
+    disposers.push(ctx.tools.register(withAudit(probeTool)))
+    disposers.push(ctx.tools.register(withAudit(statusTool)))
+    disposers.push(ctx.tools.register(withAudit(renderTool)))
+    disposers.push(ctx.tools.register(withAudit(viewTool)))
+    disposers.push(ctx.tools.register(withAudit(projectTool)))
+    disposers.push(ctx.tools.register(withAudit(queryTool)))
     return () => {
       clearInterval(ssePing)
       for (const conn of [...connections.values()]) {

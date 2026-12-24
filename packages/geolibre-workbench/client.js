@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     function GeoLibreBody(props) {
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '' })
+      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
       const iframeRef = React.useRef(null)
       const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
@@ -310,6 +310,20 @@ window.__ModuleLoader__.load({
           } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
         }
         function cancelHandoff() { set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
+        let auditIsOpen = false
+        async function loadAudit() {
+          try {
+            const res = await fetch('/geolibre-m1/audit?sessionId=' + encodeURIComponent(sessionId || ''), { credentials: 'same-origin', headers: { accept: 'application/json' } })
+            const data = await res.json()
+            if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status))
+            set({ auditEntries: Array.isArray(data.entries) ? data.entries.slice().reverse() : [], auditError: '' })
+          } catch (err) { set({ auditError: String((err && err.message) || err).slice(0, 200) }) }
+        }
+        async function toggleAudit() {
+          auditIsOpen = !auditIsOpen
+          set({ auditOpen: auditIsOpen, auditError: '' })
+          if (auditIsOpen) await loadAudit()
+        }
         async function saveViaUi() {
           set({ saveState: 'saving', saveMessage: '' })
           try {
@@ -317,7 +331,7 @@ window.__ModuleLoader__.load({
             set({ saveState: 'saved', saveMessage: '已保存到工作区：' + String((d && d.path) || '') + '（' + String((d && d.bytes) || 0) + ' 字节）' })
           } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
         }
-        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi }
+        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi, toggleAudit, loadAudit }
 
         boot()
 
@@ -362,6 +376,7 @@ window.__ModuleLoader__.load({
               state.handoffPhase === 'sent' ? '已交给 DSH' : '交给 DSH'),
             h('button', { type: 'button', 'data-geolibre-action': 'save', onClick: function () { if (actions.current.saveViaUi) actions.current.saveViaUi() }, disabled: state.saveState === 'saving', style: actionBtn },
               state.saveState === 'saving' ? '保存中…' : '保存'),
+            h('button', { type: 'button', 'data-geolibre-action': 'audit', 'aria-expanded': state.auditOpen ? 'true' : 'false', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, state.auditOpen ? '收起记录' : '操作记录'),
           ),
           state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
         ),
@@ -381,6 +396,18 @@ window.__ModuleLoader__.load({
             )
           : null,
         state.saveMessage ? h('div', { role: 'status', style: { padding: '4px 10px', fontSize: 12, color: state.saveState === 'error' ? '#cc3a3a' : 'inherit' } }, state.saveMessage) : null,
+        state.auditOpen ? h('div', { role: 'region', 'aria-label': '操作记录', 'data-geolibre-audit': 'm1', style: panelStyle },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+            h('strong', null, '操作记录（当前会话，最近 100 条，仅内存）'),
+            h('button', { type: 'button', onClick: function () { if (actions.current.loadAudit) actions.current.loadAudit() }, style: actionBtn }, '刷新'),
+            h('button', { type: 'button', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, '关闭')),
+          state.auditError ? h('div', { role: 'alert', style: { color: '#cc3a3a' } }, state.auditError) : null,
+          !state.auditError && state.auditEntries.length === 0 ? h('div', { style: { opacity: 0.6 } }, '暂无记录') : null,
+          h('div', { style: { maxHeight: 160, overflow: 'auto', fontSize: 11, lineHeight: '16px' } },
+            state.auditEntries.slice(0, 60).map(function (e, i) {
+              var t = e.at ? String(e.at).slice(11, 19) : ''
+              return h('div', { key: 'a' + i, style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t + '  ' + String(e.action || '') + (e.ok === false ? '  ✗ ' + String(e.code || '') : '') + (e.path ? '  ' + String(e.path) : '') + (e.sql ? '  ' + String(e.sql) : ''))
+            }))) : null,
         state.origin
           ? h('iframe', {
               key: frameKey,

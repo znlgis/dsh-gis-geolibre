@@ -82,3 +82,11 @@
 - 真实取消（`AbortSignal`）未触发实测。
 - `data-geolibre-load-state`（GeoLibre 无该属性；已用 ping 就绪替代）。
 - SQL 不是完整方言，无 GROUP BY/JOIN/表达式投影。
+
+## 第七轮（冲突保护、geolibre_project new、审计 UI）
+
+- **`expectedDocRevision` 冲突保护（已实测）**：`/geolibre-m1/save` 可选 `expectedDocRevision`；与 `syncRevision` 后的 `docRevision` 不一致 → HTTP 409 `E_REVISION_CONFLICT`（含 current docRevision/savedRevision，并写审计 `save-conflict`），不写盘。`geolibre_project save` 工具路径也做只读校验：传入过期的 `expectedDocRevision` 先返回 `E_REVISION_CONFLICT`，正确时仍返回 `E_CONFIRMATION_REQUIRED`（用户点顶栏“保存”才写）。实测：new+import 后 doc=2，传 expectedDocRevision 1 → 冲突；传 2 → 进入确认门禁。**注意**：工作台“保存”按钮当前不带 expectedDocRevision（它读的是同一连接最新状态），所以冲突保护主要约束带版本的调用方；没做“保存时遇到冲突弹窗让用户合并”。
+- **未保存修改守卫（已实测）**：`open`/`reload`/`new` 在脏（docRevision≠savedRevision 或 viewHash≠savedViewHash）且未传 `force:true` 时返回 `E_UNSAVED_CHANGES`。首版因 `conn` 的修订计数未在守卫前刷新而漏拦（import 后无 force 的 open 直接成功了）；已改为守卫前先 `await syncRevision`。复测：new → import → 无 force open 被拦（doc=2/saved=1）；force reload 成功。给 `geolibre_project` 参数新增 `force`、`name`、`expectedDocRevision`。
+- **`geolibre_project new`（已实测）**：以当前项目设置（basemap/样式等）去掉 `layers` 与选择、`name` 用传参或 Untitled Project，`flag:'wx'` 独占写入（不覆盖，已存在返回 `E_EXISTS`），随后 `loadProject` 载入并重置修订（doc=1/clean）。实测 new `.m1-new.geolibre` → name “M1 Empty”、0 层、8,268 B；对已存在路径再 new → `E_EXISTS`。
+- **审计 UI + 全工具审计（已实测）**：`withAudit` 包装全部 6 个工具，记录 `sessionId`/action/参数摘要/ok/code/耗时；`/geolibre-m1/audit` 支持 `?sessionId=` 过滤；工作台顶栏新增**“操作记录 / 收起记录”**按钮，打开面板显示当前会话最近 100 条（时间、action、错误码、路径/SQL 摘要）带“刷新/关闭”。实测 CUA 点击后看到 `tool:geolibre_project × E_CONFIRMATION_REQUIRED / E_REVISION_CONFLICT / E_UNSAVED_CHANGES` 等条目。仍是内存记录，Host 重载即清空。
+- **仍未做**：主题/locale 逐项核对与键盘可达性专项（本轮未做）；双会话同时在线；真实 `AbortSignal` 取消实测；完整 SQL 方言（GROUP BY/JOIN/表达式投影）；保存冲突 UI 弹窗。
