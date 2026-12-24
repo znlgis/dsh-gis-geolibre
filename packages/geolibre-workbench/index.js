@@ -17,6 +17,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat, readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { runReadOnlySql } from './sql.js'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -661,12 +662,13 @@ export async function apply(ctx, config = {}) {
   const renderTool = {
     name: 'geolibre_render',
     host: 'independent',
-    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height resample the exported PNG to the requested pixel size (one dimension preserves aspect ratio); cancellation via the execution signal is supported.',
+    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height resample the exported PNG to the requested pixel size (one dimension preserves aspect ratio); includeLegend draws a simple legend (title + visible layer names with style colors) in the bottom-right of the PNG. cancellation via the execution signal is supported.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       target: { type: 'string', enum: ['viewport', 'bbox'], description: 'viewport (default) or bbox.' },
       bbox: { type: 'array', items: { type: 'number' }, description: '[west, south, east, north]; required for target=bbox.' },
       width: { type: 'number', description: 'Optional output width in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only width is set the aspect ratio is preserved.' },
       height: { type: 'number', description: 'Optional output height in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only height is set the aspect ratio is preserved.' },
+      includeLegend: { type: 'boolean', description: 'Draw a simple legend box (visible layers, their style colors) into the bottom-right of the exported PNG.' },
     } },
     output: { schema: genericSchema, render: (_a, v) => {
       const blocks = [{ type: 'text', text: JSON.stringify(v) }]
@@ -695,8 +697,19 @@ export async function apply(ctx, config = {}) {
         const wantW = typeof args?.width === 'number' && Number.isFinite(args.width) ? args.width : null
         const wantH = typeof args?.height === 'number' && Number.isFinite(args.height) ? args.height : null
         if ((wantW !== null && (wantW < 64 || wantW > 8000)) || (wantH !== null && (wantH < 64 || wantH > 8000))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render width/height must be between 64 and 8000 pixels.' }
-        const sized = wantW !== null || wantH !== null
-        const exported = sized ? await callClient(r.conn, 'exportImageSized', { width: wantW, height: wantH }, 120000, signal) : await callClient(r.conn, 'exportImage', {}, 60000, signal)
+        let readiness = null
+        try {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const p = await callClient(r.conn, 'ping', {}, 5000, signal)
+            readiness = { ready: !!(p && p.ready), version: p && p.version, attempts: attempt + 1 }
+            if (readiness.ready) break
+            await sleep(300)
+          }
+        } catch (err) { readiness = { ready: false, error: String(err?.message ?? err) } }
+        if (readiness && readiness.ready === false) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_NOT_READY', summary: 'GeoLibre is not ready to export yet (embed ping never reported ready).', readiness }
+        const wantLegend = args?.includeLegend === true
+        const sized = wantW !== null || wantH !== null || wantLegend
+        const exported = sized ? await callClient(r.conn, 'exportImageSized', { width: wantW, height: wantH, includeLegend: wantLegend }, 120000, signal) : await callClient(r.conn, 'exportImage', {}, 60000, signal)
         const dataUrl = sized ? exported?.dataUrl : exported
         if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) throw Object.assign(new Error('exportImage did not return a PNG data URL'), { code: 'E_VALIDATION' })
         const png = Buffer.from(dataUrl.slice('data:image/png;base64,'.length), 'base64')
@@ -710,7 +723,7 @@ export async function apply(ctx, config = {}) {
           await sleep(2500)
         }
         const revision = await syncRevision(r.conn).catch(() => null)
-        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...(sized ? { requested: { width: wantW, height: wantH }, resampled: true, native: { width: exported.nativeWidth ?? null, height: exported.nativeHeight ?? null } } : {}) }
+        return { ok: true, connected: true, sessionId: r.sessionId, readiness, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.' + (wantLegend ? ' Legend overlay: ' + (exported?.legend?.drawn ? String(exported.legend.entries) + ' layer(s)' : 'not drawn (' + String(exported?.legend?.reason || 'unknown') + ')') + '.' : ''), screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...(sized ? { requested: { width: wantW, height: wantH, includeLegend: wantLegend }, resampled: wantW !== null || wantH !== null, native: { width: exported.nativeWidth ?? null, height: exported.nativeHeight ?? null }, ...(wantLegend ? { legend: exported.legend ?? null } : {}) } : {}) }
       } catch (err) { return toolError(r.sessionId, err) }
     },
   }
@@ -815,7 +828,7 @@ export async function apply(ctx, config = {}) {
           const payload = { url: grant.url, fit: args.fit !== false }
           if (typeof args.dataType === 'string') payload.dataType = args.dataType
           const ids = await callClient(r.conn, 'addData', payload, 120000)
-          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Imported ' + relativeWorkspacePath(target) + ' (' + (Array.isArray(ids) ? ids.length : '?') + ' new layer(s)).', imported: true, layerIds: ids, path: relativeWorkspacePath(target) }
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Imported ' + relativeWorkspacePath(target) + ' (' + (Array.isArray(ids) ? ids.length : '?') + ' new layer(s)).', imported: true, layerIds: ids, path: relativeWorkspacePath(target), grantUrl: grant.url, grantExpiresAt: new Date(grants.get(grant.id).expiresAt).toISOString() }
         }
         if (action === 'new') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_project new is not supported in this M1 subset.' }
         return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'Unknown geolibre_project action.' }
@@ -826,16 +839,19 @@ export async function apply(ctx, config = {}) {
   const queryTool = {
     name: 'geolibre_query',
     host: 'independent',
-    description: 'Bounded read-only summary of a layer in the connected GeoLibre workbench: feature count and per-field type/non-null count/distinct count/numeric min/max/mean. M1: mode summary or schema only; no SQL and no row dumps.',
+    description: 'Bounded read-only query of a layer in the connected GeoLibre workbench. mode=summary: feature count and per-field type/non-null/distinct/numeric min/max/mean; mode=schema: field names/types. mode=sql: restricted read-only SQL over ONE inline layer (SELECT cols or COUNT/SUM/AVG/MIN/MAX, WHERE, ORDER BY, LIMIT<=50, OFFSET) paginated with hasMore. No JOIN/GROUP BY/subqueries/writes.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       layerId: { type: 'string', description: 'Target layer id; defaults to the first layer.' },
-      mode: { type: 'string', enum: ['summary', 'schema', 'sql'], description: 'summary (default) or schema; sql is unsupported in M1.' },
+      mode: { type: 'string', enum: ['summary', 'schema', 'sql'], description: 'summary (default), schema, or sql.' },
+      sql: { type: 'string', description: 'Read-only SELECT over the layer (required for mode=sql), e.g. SELECT name, pop FROM cities WHERE pop > 20 ORDER BY pop DESC LIMIT 10 OFFSET 0.' },
+      limit: { type: 'number', description: 'Mode sql: page size 1-50 (default 20).' },
+      offset: { type: 'number', description: 'Mode sql: row offset for paging (default 0).' },
     } },
     output: genericOutput,
     async execute(args, exec) {
       const r = requireConn(exec); if (r.error) return r.error
-      const mode = args?.mode ?? 'summary'
-      if (mode !== 'summary' && mode !== 'schema') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_query supports mode=summary and mode=schema only (no SQL in M1).' }
+      const mode = args?.mode ?? (args?.sql ? 'sql' : 'summary')
+      if (mode !== 'summary' && mode !== 'schema' && mode !== 'sql') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_query supports mode=summary, schema and sql.' }
       try {
         const state = await callClient(r.conn, 'getProjectState', {}, 15000)
         const project = state?.project
@@ -848,6 +864,15 @@ export async function apply(ctx, config = {}) {
         if (!features) { features = await callClient(r.conn, 'getLayerFeatures', { layerId: layer.id }, 30000).catch(() => null); source = 'getLayerFeatures' }
         if (!Array.isArray(features)) return { ok: true, connected: true, sessionId: r.sessionId, layerId: layer.id, summary: 'No inline features are available for layer ' + layer.id + '.', featureCount: null, fields: [] }
         if (features.length > 50000) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_TOO_LARGE', summary: 'Layer has ' + features.length + ' features; summary above 50000 features is not supported in this subset.' }
+        if (mode === 'sql') {
+          try {
+            const out = runReadOnlySql(features, args?.sql, typeof args?.limit === 'number' ? args.limit : undefined, typeof args?.offset === 'number' ? args.offset : undefined)
+            return { ok: true, connected: true, sessionId: r.sessionId, mode: 'sql', layerId: layer.id, layerName: layer.name ?? null, sql: args.sql, ...out }
+          } catch (err) {
+            if (err && (err.code === 'E_UNSUPPORTED' || err.code === 'E_VALIDATION')) return { ok: false, connected: true, sessionId: r.sessionId, code: err.code, summary: String(err.message), allowed: 'Read-only single-layer SELECT subset. Use mode=summary/schema to inspect fields first.' }
+            throw err
+          }
+        }
         const fields = new Map()
         for (const f of features) {
           const props = f?.properties && typeof f.properties === 'object' ? f.properties : {}

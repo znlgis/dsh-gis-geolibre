@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const EMBED_METHODS = new Set([
       'listLayers', 'getViewport', 'getRenderer', 'exportImage', 'setView',
       'highlightFeature', 'setLayerVisibility', 'setFilter', 'addLayer', 'addData',
-      'getLayerFeatures', 'getDrawnFeatures', 'loadProject', 'openTool', 'setRenderer',
+      'getLayerFeatures', 'getDrawnFeatures', 'loadProject', 'openTool', 'setRenderer', 'ping',
     ])
 
     function newId() {
@@ -109,23 +109,62 @@ window.__ModuleLoader__.load({
           } catch (e) { /* the channel may be reconnecting */ }
         }
 
+        function drawLegend(canvas, g, width, height) {
+          const proj = projectState
+          if (!proj) return { drawn: false, reason: 'no project state' }
+          const legend = proj.legend && typeof proj.legend === 'object' ? proj.legend : null
+          const all = Array.isArray(proj.layers) ? proj.layers : []
+          const layers = all.filter(l => l && l.visible !== false).slice(0, 8)
+          const rows = layers.map(l => ({ name: String(l.name || l.id || 'Layer'), style: l.style && typeof l.style === 'object' ? l.style : {} }))
+          if (!rows.length) return { drawn: false, reason: 'no visible layers' }
+          const title = String((legend && legend.title) || 'Legend')
+          const fs1 = Math.max(11, Math.round(width * 0.014)), fs2 = fs1
+          const pad = Math.round(width * 0.012), line = Math.round(fs1 * 1.65), sw = Math.round(fs1 * 1.4)
+          g.font = '600 ' + fs1 + 'px "Microsoft YaHei", "Segoe UI", sans-serif'
+          let maxW = g.measureText(title).width
+          g.font = fs2 + 'px "Microsoft YaHei", "Segoe UI", sans-serif'
+          for (const r of rows) maxW = Math.max(maxW, g.measureText(r.name).width)
+          const boxW = Math.min(width - 16, Math.ceil(maxW + sw + 20 + pad * 2))
+          const boxH = pad * 2 + line + rows.length * line
+          const x0 = Math.max(8, width - boxW - pad), y0 = Math.max(8, height - boxH - pad)
+          g.save()
+          g.fillStyle = 'rgba(255,255,255,0.86)'; g.strokeStyle = 'rgba(0,0,0,0.22)'; g.lineWidth = 1
+          g.beginPath(); g.roundRect(x0, y0, boxW, boxH, 6); g.fill(); g.stroke()
+          g.fillStyle = '#111827'; g.textBaseline = 'middle'; g.font = '600 ' + fs1 + 'px "Microsoft YaHei", "Segoe UI", sans-serif'
+          g.fillText(title, x0 + pad, y0 + pad + line / 2)
+          let y = y0 + pad + line
+          for (const r of rows) {
+            const st = r.style
+            const fill = typeof st.fillColor === 'string' ? st.fillColor : (typeof st.circleColor === 'string' ? st.circleColor : '#3b82f6')
+            g.fillStyle = fill; g.strokeStyle = typeof st.strokeColor === 'string' ? st.strokeColor : '#1e40af'; g.lineWidth = 1
+            if (st.circleRadius !== undefined && st.circleRadius !== null) { g.beginPath(); g.arc(x0 + pad + sw / 2, y + line / 2, Math.min(sw / 2, Math.max(3, fs2 * 0.4)), 0, Math.PI * 2); g.fill(); g.stroke() }
+            else { g.fillRect(x0 + pad, y + line / 2 - sw / 3, sw, sw * 0.66); g.strokeRect(x0 + pad, y + line / 2 - sw / 3, sw, sw * 0.66) }
+            g.fillStyle = '#111827'; g.font = fs2 + 'px "Microsoft YaHei", "Segoe UI", sans-serif'
+            g.fillText(r.name, x0 + pad + sw + 10, y + line / 2)
+            y += line
+          }
+          g.restore()
+          return { drawn: true, title, entries: rows.length, masked: all.length - layers.length }
+        }
         async function exportImageSized(params) {
           const dataUrl = await sendEmbed('exportImage', {}, 90000)
           const wantW = typeof params.width === 'number' && Number.isFinite(params.width) ? Math.max(64, Math.min(8000, Math.round(params.width))) : null
           const wantH = typeof params.height === 'number' && Number.isFinite(params.height) ? Math.max(64, Math.min(8000, Math.round(params.height))) : null
-          if (!wantW && !wantH) return { dataUrl, width: null, height: null, native: true }
+          if (!params.includeLegend && !wantW && !wantH) return { dataUrl, width: null, height: null, native: true }
           const img = new Image()
           await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error('Could not decode the exported map PNG')); img.src = dataUrl })
           const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height
-          const tw = wantW || Math.round(nw * (wantH / nh))
-          const th = wantH || Math.round(nh * (wantW / nw))
+          const tw = wantW || (wantH ? Math.round(nw * (wantH / nh)) : nw)
+          const th = wantH || (wantW ? Math.round(nh * (wantW / nw)) : nh)
           const canvas = document.createElement('canvas')
           canvas.width = tw; canvas.height = th
           const g = canvas.getContext('2d')
           if (!g) throw new Error('2D canvas is not available for resizing')
           g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'
           g.drawImage(img, 0, 0, tw, th)
-          return { dataUrl: canvas.toDataURL('image/png'), width: tw, height: th, nativeWidth: nw, nativeHeight: nh }
+          let legend = null
+          if (params.includeLegend) legend = drawLegend(canvas, g, tw, th)
+          return { dataUrl: canvas.toDataURL('image/png'), width: tw, height: th, nativeWidth: nw, nativeHeight: nh, ...(params.includeLegend ? { legend } : {}) }
         }
 
         function handleRequest(ev) {

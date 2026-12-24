@@ -63,3 +63,22 @@
 - 实测（渲染器 1063×1205）：`width=800` → PNG 800×907、72,054 B；`width=400,height=300` → 400×300、17,126 B（双维按请求拉伸）；`width=10` → `E_VALIDATION`；不传宽高 → 原生 1063×1205、110,012 B。所有调用 `docRevision=1、dirty=false` 不变。
 - **就绪**：`exportImage` 内部已等 `engine.getRenderStatus()` 的 `pending` 为空并稳定 500ms 后才截图（`captureEngineImage`，最长 30s 超时，超时/错误会变成工具错误）；`data-geolibre-load-state` 属性在 GeoLibre 源码中不存在，跨源 iframe 也无法读 DOM。故 `loading=true` 哨兵未实现，现有保证是 exportImage 的内建就绪等待 + `callClient` 超时（`E_TIMEOUT`）+ `AbortSignal` 取消。
 - `includeLegend` 仍未做（需要在 PNG 上合成图例；GeoLibre 不暴露合成能力，Host 无图像库）。
+
+## 第六轮（M1 剩余项：SQL/分页、includeLegend、ping 就绪、grant 回归）
+
+- **只读 SQL（新文件 `sql.js`，已实测）**：`geolibre_query mode=sql` 对单图层内联 GeoJSON properties 执行受限只读 SELECT：列名或 `*`、`COUNT/SUM/AVG/MIN/MAX` 单聚合、`WHERE`（`= != <> < > <= >=`、`LIKE`（%/_）、`IN`、`BETWEEN`、`IS [NOT] NULL`、AND/OR/NOT/括号）、`ORDER BY`（ASC/DESC，可多列）、`LIMIT`（上限 50，默认 20）、`OFFSET`；返回 `columns/rows/rowCount/matchedCount/hasMore/totalFeatures`。工具参数新增 `sql`、`limit`、`offset`。多语句、INSERT/UPDATE/DELETE、JOIN/GROUP BY/子查询、未知列被拒绝并给出 `E_UNSUPPORTED`/`E_VALIDATION`。实测：`SELECT name, pop FROM cities ORDER BY pop DESC LIMIT 1 OFFSET 0` → B/90，`hasMore:true`；OFFSET 1 → A/10，`hasMore:false`；DELETE 被拒。单元测试（6 条合成要素）验证了 WHERE/ORDER/LIKE/IN/IS NULL/COUNT/AVG 与拒绝路径。**不是完整 SQL**（无表达式投影、GROUP BY、JOIN），已注明。
+- **`geolibre_render includeLegend`（已实测）**：Client 在 canvas 右下角绘制图例（标题取 `project.legend.title` 或 "Legend"，可见图层前 8 个，名称 + 按 `style.circleRadius/fillColor/strokeColor` 画的点/方块），返回 `legend:{drawn,title,entries,masked}`。实测 `width:700, includeLegend:true` → 700×794 PNG，图例 1 层（Cities 蓝点）可见。
+- **就绪哨兵（替代 `data-geolibre-load-state`）**：将 embed v2 的 `ping` 加入 Client 允许方法；`geolibre_render` 在导出前轮询 `ping`（最多 10 次，间隔 300ms），`ready` 才继续，返回 `readiness:{ready,version,attempts}`；失败返回 `E_NOT_READY`。实测 `readiness {ready:true, version:"3.15.0", attempts:1}`。GeoLibre 源码没有 `data-geolibre-load-state` 属性，故未实现该属性读取。
+- **grant Range / 占位符真实回归（已实测）**：`geolibre_project import` 返回 `grantUrl` 与 `grantExpiresAt`（15 分钟）。用 Node fetch 实测：完整 GET 200/245 B（`application/json`，`accept-ranges: bytes`）；`Range: bytes=0-19` → 206 `bytes 0-19/245`；越界 Range → 416 `bytes */245`；HEAD → 200。保存经过 `import` 的项目后，磁盘 JSON 中出现 `dshgl://workspace/.m1-g.geojson` 且无 `/r/` 残留；`reload` 后经占位符重写成功恢复 2 个图层（Cities、.m1-g），docRevision 重置 1、dirty=false。
+- **仍未完成**（如实记录，见下节）。
+
+## M1 末尾仍余（需要 M2 或额外授权/时间）
+
+- `expectedDocRevision` 保存冲突拒绝（`/geolibre-m1/save` 尚无版本前置条件；M2 范畴）。
+- `geolibre_project new`（当前 `E_UNSUPPORTED`）。
+- 审计 UI 面板（仅 `/geolibre-m1/audit` 内存路由）。
+- 主题/locale 逐项核对、键盘可达性专项测试（外壳只用 DSH 主题 token，未做系统化验证）。
+- 双会话同时在线（依赖 DSH 切走会话卸载 tab 的行为，未改）。
+- 真实取消（`AbortSignal`）未触发实测。
+- `data-geolibre-load-state`（GeoLibre 无该属性；已用 ping 就绪替代）。
+- SQL 不是完整方言，无 GROUP BY/JOIN/表达式投影。
