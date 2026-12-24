@@ -152,6 +152,9 @@ window.__ModuleLoader__.load({
           try {
             await sendEmbed('loadProject', { url: config.projectUrl }, 60000)
             set({ projectLoaded: true })
+            // Wait for a real project snapshot from the project bridge before opening the
+            // tool channel, so a freshly opened tab never answers tools with an empty project.
+            await requestProjectState(8000).catch(function () { /* state may arrive late */ })
             startChannel()
           } catch (err) {
             started = false
@@ -345,6 +348,44 @@ window.__ModuleLoader__.load({
       }, 'GeoLibre 地图')
     }
 
+    function makeRenderCard(ctx) {
+      function GeoLibreRenderCard(props) {
+        const block = props.block || {}
+        const phase = props.phase
+        const [url, setUrl] = React.useState('')
+        const [err, setErr] = React.useState('')
+        const content = Array.isArray(block.content) ? block.content : []
+        const imageBlock = content.find(b => b && b.type === 'image' && b.attachment)
+        const textBlock = content.find(b => b && b.type === 'text' && typeof b.text === 'string')
+        let info = null
+        if (textBlock) { try { info = JSON.parse(textBlock.text) } catch (e) { info = null } }
+        const attachment = imageBlock ? imageBlock.attachment : (info && info.screenshot) || null
+        React.useEffect(() => {
+          let alive = true
+          if (!attachment || typeof props.loadImage !== 'function') return undefined
+          Promise.resolve(props.loadImage(attachment)).then(u => { if (alive) setUrl(String(u || '')) }, e => { if (alive) setErr(String((e && e.message) || e)) })
+          return () => { alive = false }
+        }, [attachment && attachment.attachmentId, phase])
+        function openWorkbench() {
+          try { ctx.sidebarRight.openTab('geolibre-workbench') } catch (e) { console.error('[geolibre-workbench] openTab failed', e) }
+        }
+        const wrap = { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', borderRadius: 10, padding: 10, margin: '6px 0', maxWidth: 420, background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.05))' }
+        const btn = { padding: '4px 10px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12 }
+        const title = info && info.summary ? String(info.summary) : (phase === 'result' ? 'GeoLibre 地图截图' : 'GeoLibre 地图…')
+        return h('div', { 'data-geolibre-map-card': 'm1', style: wrap },
+          h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 6 } }, title),
+          url ? h('img', { src: url, alt: 'GeoLibre 地图截图', style: { display: 'block', maxWidth: '100%', height: 'auto', borderRadius: 6, border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.2))' } }) : null,
+          err ? h('div', { role: 'alert', style: { color: '#cc3a3a', fontSize: 12 } }, '图片加载失败：' + err) : null,
+          !url && !err && attachment ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载地图截图…') : null,
+          info && info.viewport ? h('div', { style: { fontSize: 12, opacity: 0.7, marginTop: 6 } },
+            '视口 中心 [' + (Array.isArray(info.viewport.center) ? info.viewport.center.map(n => Number(n).toFixed(2)).join(', ') : '?') + '] · 缩放 ' + Number(info.viewport.zoom).toFixed(2)) : null,
+          h('div', { style: { marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+            h('button', { type: 'button', 'data-geolibre-open-workbench': 'm1', onClick: openWorkbench, style: btn }, '打开 GeoLibre 工作台'),
+            info && info.docRevision != null ? h('span', { style: { fontSize: 12, opacity: 0.55 } }, 'state #' + info.docRevision) : null))
+      }
+      return GeoLibreRenderCard
+    }
+
     function makeOpenButton(ctx) {
       return function GeoLibreOpenButton() { return OpenButton({ ctx }) }
     }
@@ -362,6 +403,11 @@ window.__ModuleLoader__.load({
           id: 'geolibre-m0-open',
           order: 90,
         }, makeOpenButton(ctx)))
+
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview',
+          key: 'geolibre_render',
+        }, makeRenderCard(ctx)))
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: PLUGIN_ID,

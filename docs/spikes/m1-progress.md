@@ -30,3 +30,15 @@
 2. render 的 bbox/就绪/取消；只读 SQL 查询（借助 GeoLibre SQL 工作区或受限自实现）。
 3. 可点击地图卡片（DSH 工具呈现器公共入口需先确认）。
 4. 占位符 + Range 的真实数据回归与 grant 过期测试。
+
+## 第三轮（可点击地图卡片 + 双会话回归）
+
+- **可点击地图卡片**：通过 `tool.call.toolview`（keyed，按工具名 `geolibre_render`）注册自定义 React 视图（`client.js` 的 `GeoLibreRenderCard`）。它读取工具结果的 text JSON 与 image 附件，用 `props.loadImage(attachment)` 取网关授权 URL 渲染图片，并显示“打开 GeoLibre 工作台”按钮，点击调用 `ctx.sidebarRight.openTab('geolibre-workbench')`。实测：`geolibre_render` 后对话中出现地图卡片（截图 + 视口摘要 + 按钮 + “state #N”），点按钮可重新打开并连接工作台（`geolibre_status` 恢复 connected）。
+  - 注：用 CUA 按屏幕坐标点该按钮未命中（坐标换算易偏）；改用无障碍树的 `Invoke` 操作成功。卡片首次渲染在对话底部，需在对话区滚到底部（Ctrl+End 或鼠标滚轮）。
+- **双会话隔离回归（实测）**：
+  1. 会话 1（“实施地图卡片与双会话回归”）工作台已连接 → 点击“新会话”，新会话右侧栏**没有**出现会话 1 的 GeoLibre tab（未串线）。
+  2. 新会话发了一条测试消息（“请只回复 OK，不要调用任何工具。”）后出现 composer 的“GeoLibre 地图”按钮；在新会话打开工作台并连接（加载了默认 sample 项目）。
+  3. 此时在会话 1 调用 `geolibre_status` → 返回 `E_NOT_CONNECTED`（工具不会看到/操作另一个会话的工作台，`sessionId` 路由正确）。
+  4. 切回会话 1 后工作台自动重连，`geolibre_status` 返回 connected:true、project “Python authoring round trip”、1 层。
+- **已知行为/限制**：DSH 在切走会话时会卸载该会话的右栏 tab（keepMounted 默认 false），其 SSE 连接随之关闭，所以**已连接的 tab 不会跨会话同时在线**；需要切回重新连接。为避免切回瞬间工具拿到尚未加载完的空项目，Client 现在等收到首个 `geolibre:state` 快照后才建立 SSE 工具通道（`startChannel` 前 `await requestProjectState(8000)`）。
+- 测试留下的新会话（“请只回复 OK，不要调用任何工具。”）仍在侧边栏；没有删除它。
