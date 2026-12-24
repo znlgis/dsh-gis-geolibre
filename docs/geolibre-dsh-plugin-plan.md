@@ -1,5 +1,7 @@
 # DSH × GeoLibre 插件方案
 
+> 配套文档：[DSH × GeoLibre 插件开发计划](./geolibre-dsh-plugin-development-plan.md)（目标架构、协议草案、里程碑、验收与风险）。
+
 **定位：DSH 负责对话、理解任务和跨工具编排；GeoLibre 负责空间数据的展示、分析与地图操作。插件不重做 GIS，也不让两个通用 AI 同时操作同一张地图。**
 
 目标形态是：用户在 DSH 聊天中提出需求，地图工作台同步响应；用户在 GeoLibre 中选中一个区域，又可以直接把上下文交给 DSH 继续分析。
@@ -33,7 +35,7 @@ DSH Host：GeoLibre 服务 ── 运行时 RPC ──────────�
 
 GeoLibre 放在独立来源的 iframe 中运行，DSH 提供外层工作台和会话集成。
 
-这里刻意采用 iframe，与 DSH 普通插件页优先使用 React 组件的原则并不矛盾：GeoLibre 是一个完整的第三方 GIS 应用，包含独立状态、地图引擎、WASM Worker 和大量界面。把它拆进 DSH 的 React 树，会引入重型依赖、样式冲突和版本耦合；独立 iframe 则能保留 GeoLibre 的完整性，也便于升级。DSH 负责外层布局，GeoLibre 负责地图界面。
+这里刻意采用 iframe，是对 DSH 普通插件页优先使用 React 组件指引的有意例外：GeoLibre 是一个完整的第三方 GIS 应用，包含独立状态、地图引擎、WASM Worker 和大量界面。把它拆进 DSH 的 React 树，会引入重型依赖、样式冲突和版本耦合；独立 iframe 则能保留 GeoLibre 的完整性，也便于升级。DSH 负责外层布局，GeoLibre 负责地图界面。
 
 GeoLibre 使用本地提供、版本固定的构建，而不是默认依赖公共网站。这样可控制版本与可用性，也避免把数据交给额外的托管页面。
 
@@ -49,7 +51,7 @@ Host 负责运行实例、工作区文件访问、权限、审计和产物管理
 
 ### 3. 桥接层只补缺口
 
-GeoLibre 已有带版本的嵌入协议，支持加载项目、增删图层或调整可见性、设置过滤和视角、读取要素、导出图片等；这可以作为连接基础。
+GeoLibre 已有带版本的嵌入协议（当前 v2，配有 `@geolibre/embed` 类型化客户端），支持加载项目、添加图层、调整可见性、设置过滤和视角、读取要素、导出图片等；这可以作为连接基础。该协议默认关闭，部署时只按确切 origin 放行 DSH 的来源。
 
 但它主要面向“查看”和有限控制，尚不足以支持完整的 DSH 协作，例如样式修改、受控查询、修订号、原子变更和应用内 AI 交接。因此建议在 GeoLibre 侧增加一层版本化的 **工作台桥接协议**：优先作为官方嵌入协议的扩展，或由受信内置插件提供，避免维护整个 GeoLibre 分叉。
 
@@ -76,7 +78,7 @@ GeoLibre 已有带版本的嵌入协议，支持加载项目、增删图层或�
 4. 用户确认或按已授予的权限应用变更；保存项目是单独的显式动作，不会因“看看效果”自动覆盖文件。
 5. 用户之后在 GeoLibre 中手动改色，也会产生新修订号；DSH 基于旧状态提交的修改会收到冲突，而不是覆盖用户的操作。
 
-所有变更都使用带类型的操作和“基础修订号”。成功返回统一包含修订号、变更摘要、告警及产物引用；失败区分运行时不可用、能力不支持、校验失败、权限拒绝和版本冲突。数据库查询、渲染之类保持紧凑；耗时的地理处理作为可观察、可取消的任务，不能一直阻塞工具调用。
+所有**改变项目内容的变更**都使用带类型的操作和“基础修订号”。成功返回统一包含修订号、变更摘要、告警及产物引用；失败区分运行时不可用、能力不支持、校验失败、权限拒绝和版本冲突。导航、选择、高亮等展示操作也使用类型化方法，可即时执行，不参与修订号，也不使未决提案失效。数据库查询、渲染之类保持紧凑；耗时的地理处理作为可观察、可取消的任务，不能一直阻塞工具调用。
 
 ## 四、与 GeoLibre AI 的深整合
 
@@ -118,4 +120,4 @@ DSH 与 GeoLibre 各自保留模型配置。DSH 密钥不进入 GeoLibre，GeoLi
 
 优先做 M0，因为真正的不确定性不在“能否显示一张地图”，而在于 **DSH Host 如何可靠地调用浏览器中的运行时、以及 GeoLibre 需要开放哪些最小能力**。先把这两个边界验证清楚，再投入完整工作台和双 AI 协作。
 
-本方案依据本机 GeoLibre 3.15.0 的源码与文档，以及当前 DSH 的插件扩展方式；仅输出设计，未修改代码或安装插件。主要依据：[GeoLibre AI 助手](</D:/self/code/GeoLibre/docs/user-guide/ai-assistant.md>)、[嵌入与共享协议](</D:/self/code/GeoLibre/docs/user-guide/embedding.md>)、[MCP 与项目生成](</D:/self/code/GeoLibre/docs/mcp.md>)、[Agent skill](</D:/self/code/GeoLibre/docs/agent-skill.md>)、[项目格式](</D:/self/code/GeoLibre/docs/project-format.md>)。
+本方案依据本机 GeoLibre 3.15.0 的源码与文档（工作区 HEAD `1ff87c20`），以及当前 DSH 的插件扩展方式；仅输出设计，未修改 GeoLibre 代码或安装插件。主要依据（固定到该 commit 的 GitHub 链接）：[GeoLibre AI 助手](https://github.com/opengeos/GeoLibre/blob/1ff87c20/docs/user-guide/ai-assistant.md)、[嵌入与共享协议](https://github.com/opengeos/GeoLibre/blob/1ff87c20/docs/user-guide/embedding.md)、[MCP 与项目生成](https://github.com/opengeos/GeoLibre/blob/1ff87c20/docs/mcp.md)、[Agent skill](https://github.com/opengeos/GeoLibre/blob/1ff87c20/docs/agent-skill.md)、[项目格式](https://github.com/opengeos/GeoLibre/blob/1ff87c20/docs/project-format.md)。
