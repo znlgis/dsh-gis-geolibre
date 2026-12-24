@@ -661,12 +661,12 @@ export async function apply(ctx, config = {}) {
   const renderTool = {
     name: 'geolibre_render',
     host: 'independent',
-    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height are advisory in M1; cancellation via the execution signal is supported.',
+    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height resample the exported PNG to the requested pixel size (one dimension preserves aspect ratio); cancellation via the execution signal is supported.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       target: { type: 'string', enum: ['viewport', 'bbox'], description: 'viewport (default) or bbox.' },
       bbox: { type: 'array', items: { type: 'number' }, description: '[west, south, east, north]; required for target=bbox.' },
-      width: { type: 'number', description: 'Requested image width; currently advisory only (actual capture follows the workbench viewport).' },
-      height: { type: 'number', description: 'Requested image height; currently advisory only.' },
+      width: { type: 'number', description: 'Optional output width in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only width is set the aspect ratio is preserved.' },
+      height: { type: 'number', description: 'Optional output height in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only height is set the aspect ratio is preserved.' },
     } },
     output: { schema: genericSchema, render: (_a, v) => {
       const blocks = [{ type: 'text', text: JSON.stringify(v) }]
@@ -692,7 +692,12 @@ export async function apply(ctx, config = {}) {
           await callClient(r.conn, 'setView', { bbox }, 15000, signal)
           await sleep(2500)
         }
-        const dataUrl = await callClient(r.conn, 'exportImage', {}, 60000, signal)
+        const wantW = typeof args?.width === 'number' && Number.isFinite(args.width) ? args.width : null
+        const wantH = typeof args?.height === 'number' && Number.isFinite(args.height) ? args.height : null
+        if ((wantW !== null && (wantW < 64 || wantW > 8000)) || (wantH !== null && (wantH < 64 || wantH > 8000))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render width/height must be between 64 and 8000 pixels.' }
+        const sized = wantW !== null || wantH !== null
+        const exported = sized ? await callClient(r.conn, 'exportImageSized', { width: wantW, height: wantH }, 120000, signal) : await callClient(r.conn, 'exportImage', {}, 60000, signal)
+        const dataUrl = sized ? exported?.dataUrl : exported
         if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) throw Object.assign(new Error('exportImage did not return a PNG data URL'), { code: 'E_VALIDATION' })
         const png = Buffer.from(dataUrl.slice('data:image/png;base64,'.length), 'base64')
         const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -705,7 +710,7 @@ export async function apply(ctx, config = {}) {
           await sleep(2500)
         }
         const revision = await syncRevision(r.conn).catch(() => null)
-        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...((args?.width || args?.height) ? { note: 'width/height are advisory in this M1 subset' } : {}) }
+        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...(sized ? { requested: { width: wantW, height: wantH }, resampled: true, native: { width: exported.nativeWidth ?? null, height: exported.nativeHeight ?? null } } : {}) }
       } catch (err) { return toolError(r.sessionId, err) }
     },
   }

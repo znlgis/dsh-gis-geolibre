@@ -55,3 +55,11 @@
 - **取消**：`callClient` 支持 `AbortSignal`（`exec.signal`），`geolibre_render` 的等待/请求可被中止返回 `E_CANCELLED`；已实现，但本轮未做真实取消的实测。
 - 未做：`width/height` 生效、`loading=true` 的 `data-geolibre-load-state` 就绪信号、`includeLegend`。
 - 备注：`set_plugin` 重载后 Host 的 loopback 端口变化，旧 iframe 内页面会因跨源无法 `loadProject`（CORS 报错）；必须关闭并重新打开 GeoLibre 工作台 tab。重载后当轮 SDK 工具名会短暂缺失（下一模型步恢复）。
+
+## 第五轮（render width/height 生效）
+
+- GeoLibre 的 `exportImage` 命令不接受参数（`engine.captureImage()` 无参），我们不改 GeoLibre 源码，因此在 **Client** 增加伪方法 `exportImageSized`：先调 `exportImage` 取原图 dataURL，再用浏览器 `Image` + `canvas` 以高质量插值重采样到指定像素（`canvas.toDataURL('image/png')`）；只给一个维度时按原比例算另一维；两者都夹到 64–8000 px 并取整。
+- Host `geolibre_render`：指定 `width`/`height` 时改调 `exportImageSized`（120s 超时），否则走原 `exportImage`（零回归）。返回增加 `requested`、`resampled`、`native`（原生 1063×1205）；越界/非数字返回 `E_VALIDATION`。
+- 实测（渲染器 1063×1205）：`width=800` → PNG 800×907、72,054 B；`width=400,height=300` → 400×300、17,126 B（双维按请求拉伸）；`width=10` → `E_VALIDATION`；不传宽高 → 原生 1063×1205、110,012 B。所有调用 `docRevision=1、dirty=false` 不变。
+- **就绪**：`exportImage` 内部已等 `engine.getRenderStatus()` 的 `pending` 为空并稳定 500ms 后才截图（`captureEngineImage`，最长 30s 超时，超时/错误会变成工具错误）；`data-geolibre-load-state` 属性在 GeoLibre 源码中不存在，跨源 iframe 也无法读 DOM。故 `loading=true` 哨兵未实现，现有保证是 exportImage 的内建就绪等待 + `callClient` 超时（`E_TIMEOUT`）+ `AbortSignal` 取消。
+- `includeLegend` 仍未做（需要在 PNG 上合成图例；GeoLibre 不暴露合成能力，Host 无图像库）。

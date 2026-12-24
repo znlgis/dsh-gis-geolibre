@@ -109,6 +109,25 @@ window.__ModuleLoader__.load({
           } catch (e) { /* the channel may be reconnecting */ }
         }
 
+        async function exportImageSized(params) {
+          const dataUrl = await sendEmbed('exportImage', {}, 90000)
+          const wantW = typeof params.width === 'number' && Number.isFinite(params.width) ? Math.max(64, Math.min(8000, Math.round(params.width))) : null
+          const wantH = typeof params.height === 'number' && Number.isFinite(params.height) ? Math.max(64, Math.min(8000, Math.round(params.height))) : null
+          if (!wantW && !wantH) return { dataUrl, width: null, height: null, native: true }
+          const img = new Image()
+          await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error('Could not decode the exported map PNG')); img.src = dataUrl })
+          const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height
+          const tw = wantW || Math.round(nw * (wantH / nh))
+          const th = wantH || Math.round(nh * (wantW / nw))
+          const canvas = document.createElement('canvas')
+          canvas.width = tw; canvas.height = th
+          const g = canvas.getContext('2d')
+          if (!g) throw new Error('2D canvas is not available for resizing')
+          g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'
+          g.drawImage(img, 0, 0, tw, th)
+          return { dataUrl: canvas.toDataURL('image/png'), width: tw, height: th, nativeWidth: nw, nativeHeight: nh }
+        }
+
         function handleRequest(ev) {
           let req
           try { req = JSON.parse(ev.data) } catch (e) { return }
@@ -117,6 +136,10 @@ window.__ModuleLoader__.load({
           if (!requestId || !method) return
           if (method === 'getProjectState') {
             requestProjectState(8000).then(v => postAck({ clientId, requestId, ok: true, result: v }), err => postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }))
+            return
+          }
+          if (method === 'exportImageSized') {
+            exportImageSized(req.params || {}).then(result => postAck({ clientId, requestId, ok: true, result }), err => postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }))
             return
           }
           if (method === 'getSummary') {
