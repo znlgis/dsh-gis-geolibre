@@ -102,3 +102,9 @@
 - **真实 `AbortSignal` 取消**：仍未触发实测（工具调用被平台 await，本会话无法在中途注入取消）。
 - **完整 SQL 方言（GROUP BY/JOIN/表达式投影）**：未做。
 - **保存冲突 UI 弹窗**：未做（仅 409 `E_REVISION_CONFLICT` 响应）。
+
+## 第九轮（locale 接入；其余仍为边界）
+
+- **接入 DSH locale 服务**：Client 插件 `inject` 增加 `locale`；`apply` 读 `ctx.locale.getLocale().active`（以 `en` 开头则英文，否则中文）并 `ctx.locale.subscribe` 监听切换，经模块级 `LANG_LISTENERS` 触发 `GeoLibreBody` 重渲染。已用 `t2(zh,en)` 翻译顶栏状态（已连接 DSH / Connected to DSH 等）、主要按钮（交给 DSH / Send to DSH、保存 / Save、操作记录 / Activity）、handoff 与审计面板的标题/按钮/aria-label。未翻译：更深的错误文案、handoff 正文、图例标题、卡片说明等。
+- 重载后插件 fiberPhase 仍 `active`（`locale` 服务解析成功），中文界面正常显示。
+- **未实测英文切换**：没有在本轮通过 DSH 设置实际切到 English；英文文案仅按 `getLocale().active` 分支实现，未验证。主题（深/浅色）、键盘可达性（Tab 顺序/Esc）、真实取消、完整 SQL 方言、保存冲突弹窗仍未做。

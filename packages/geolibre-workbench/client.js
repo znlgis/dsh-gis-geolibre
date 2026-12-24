@@ -19,6 +19,10 @@ window.__ModuleLoader__.load({
       'getLayerFeatures', 'getDrawnFeatures', 'loadProject', 'openTool', 'setRenderer', 'ping',
     ])
 
+    let LANG = 'zh'
+    const LANG_LISTENERS = new Set()
+    function t2(zh, en) { return LANG === 'en' ? en : zh }
+
     function newId() {
       try { if (crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID() } catch (e) { /* ignore */ }
       return 'c_' + Math.random().toString(36).slice(2) + Date.now().toString(36)
@@ -31,18 +35,20 @@ window.__ModuleLoader__.load({
 
     function statusLabel(phase) {
       switch (phase) {
-        case 'boot': return '启动中…'
-        case 'config': return '读取托管配置…'
-        case 'iframe-loading': return 'GeoLibre 加载中…'
-        case 'project-loading': return '项目加载中…'
-        case 'channel': return '连接 DSH 通道…'
-        case 'connected': return '已连接 DSH'
-        case 'error': return '出错'
+        case 'boot': return t2('启动中…', 'Starting…')
+        case 'config': return t2('读取托管配置…', 'Reading host config…')
+        case 'iframe-loading': return t2('GeoLibre 加载中…', 'Loading GeoLibre…')
+        case 'project-loading': return t2('项目加载中…', 'Loading project…')
+        case 'channel': return t2('连接 DSH 通道…', 'Connecting DSH channel…')
+        case 'connected': return t2('已连接 DSH', 'Connected to DSH')
+        case 'error': return t2('出错', 'Error')
         default: return phase
       }
     }
 
     function GeoLibreBody(props) {
+      const [, bumpLang] = React.useReducer(function (n) { return n + 1 }, 0)
+      React.useEffect(function () { LANG_LISTENERS.add(bumpLang); return function () { LANG_LISTENERS.delete(bumpLang) } }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
       const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
@@ -373,36 +379,36 @@ window.__ModuleLoader__.load({
           state.rev ? h('span', { style: { opacity: 0.5 } }, 'r' + state.rev) : null,
           h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: 6 } },
             h('button', { type: 'button', 'data-geolibre-action': 'handoff', onClick: function () { if (actions.current.previewHandoff) actions.current.previewHandoff() }, disabled: state.handoffPhase === 'loading' || state.handoffPhase === 'sending', style: actionBtn },
-              state.handoffPhase === 'sent' ? '已交给 DSH' : '交给 DSH'),
+              state.handoffPhase === 'sent' ? t2('已交给 DSH', 'Sent to DSH') : t2('交给 DSH', 'Send to DSH')),
             h('button', { type: 'button', 'data-geolibre-action': 'save', onClick: function () { if (actions.current.saveViaUi) actions.current.saveViaUi() }, disabled: state.saveState === 'saving', style: actionBtn },
-              state.saveState === 'saving' ? '保存中…' : '保存'),
-            h('button', { type: 'button', 'data-geolibre-action': 'audit', 'aria-expanded': state.auditOpen ? 'true' : 'false', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, state.auditOpen ? '收起记录' : '操作记录'),
+              state.saveState === 'saving' ? t2('保存中…', 'Saving…') : t2('保存', 'Save')),
+            h('button', { type: 'button', 'data-geolibre-action': 'audit', 'aria-expanded': state.auditOpen ? 'true' : 'false', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, state.auditOpen ? t2('收起记录', 'Hide log') : t2('操作记录', 'Activity')),
           ),
           state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
         ),
         state.handoffPhase !== 'idle'
-          ? h('div', { role: 'region', 'aria-label': '交给 DSH', style: panelStyle },
+          ? h('div', { role: 'region', 'aria-label': t2('交给 DSH', 'Send to DSH'), style: panelStyle },
               h('div', { style: { fontWeight: 600, marginBottom: 4 } },
-                state.handoffPhase === 'loading' ? '正在准备上下文…' : state.handoffPhase === 'preview' ? '确认发送给 DSH 当前会话？' : state.handoffPhase === 'sending' ? '正在发送…' : state.handoffPhase === 'sent' ? '已交给 DSH' : '发送失败'),
+                state.handoffPhase === 'loading' ? '正在准备上下文…' : state.handoffPhase === 'preview' ? t2('确认发送给 DSH 当前会话？', 'Send to the current DSH session?') : state.handoffPhase === 'sending' ? '正在发送…' : state.handoffPhase === 'sent' ? '已交给 DSH' : '发送失败'),
               state.handoffText ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '4px 0', maxHeight: 150, overflow: 'auto', font: 'inherit' } }, state.handoffText) : null,
               state.handoffError ? h('div', { role: 'alert', style: { color: '#cc3a3a' } }, state.handoffError) : null,
               state.handoffPhase === 'preview'
                 ? h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
-                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-confirm', onClick: function () { if (actions.current.confirmHandoff) actions.current.confirmHandoff() }, style: actionBtn }, '确认发送'),
-                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-cancel', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, '取消'))
+                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-confirm', onClick: function () { if (actions.current.confirmHandoff) actions.current.confirmHandoff() }, style: actionBtn }, t2('确认发送', 'Send')),
+                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-cancel', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('取消', 'Cancel')))
                 : (state.handoffPhase === 'sent' || state.handoffPhase === 'error'
-                    ? h('button', { type: 'button', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, '关闭')
+                    ? h('button', { type: 'button', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('关闭', 'Close'))
                     : null)
             )
           : null,
         state.saveMessage ? h('div', { role: 'status', style: { padding: '4px 10px', fontSize: 12, color: state.saveState === 'error' ? '#cc3a3a' : 'inherit' } }, state.saveMessage) : null,
-        state.auditOpen ? h('div', { role: 'region', 'aria-label': '操作记录', 'data-geolibre-audit': 'm1', style: panelStyle },
+        state.auditOpen ? h('div', { role: 'region', 'aria-label': t2('操作记录', 'Activity'), 'data-geolibre-audit': 'm1', style: panelStyle },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-            h('strong', null, '操作记录（当前会话，最近 100 条，仅内存）'),
-            h('button', { type: 'button', onClick: function () { if (actions.current.loadAudit) actions.current.loadAudit() }, style: actionBtn }, '刷新'),
-            h('button', { type: 'button', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, '关闭')),
+            h('strong', null, t2('操作记录（当前会话，最近 100 条，仅内存）', 'Activity (this session, last 100, memory only)')),
+            h('button', { type: 'button', onClick: function () { if (actions.current.loadAudit) actions.current.loadAudit() }, style: actionBtn }, t2('刷新', 'Refresh')),
+            h('button', { type: 'button', onClick: function () { if (actions.current.toggleAudit) actions.current.toggleAudit() }, style: actionBtn }, t2('关闭', 'Close'))),
           state.auditError ? h('div', { role: 'alert', style: { color: '#cc3a3a' } }, state.auditError) : null,
-          !state.auditError && state.auditEntries.length === 0 ? h('div', { style: { opacity: 0.6 } }, '暂无记录') : null,
+          !state.auditError && state.auditEntries.length === 0 ? h('div', { style: { opacity: 0.6 } }, t2('暂无记录', 'No records')) : null,
           h('div', { style: { maxHeight: 160, overflow: 'auto', fontSize: 11, lineHeight: '16px' } },
             state.auditEntries.slice(0, 60).map(function (e, i) {
               var t = e.at ? String(e.at).slice(11, 19) : ''
@@ -480,8 +486,18 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRightTabs', 'sidebarRight'],
+      inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
       apply(ctx) {
+        try {
+          const initial = ctx.locale.getLocale()
+          LANG = String(initial && initial.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
+          ctx.effect(function () {
+            return ctx.locale.subscribe(function (snap) {
+              LANG = String(snap && snap.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
+              for (const fn of [...LANG_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
+            })
+          }, 'geolibre-workbench: locale follow')
+        } catch (e) { /* locale service unavailable: stay zh */ }
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: PLUGIN_ID,
