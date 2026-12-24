@@ -48,10 +48,14 @@ window.__ModuleLoader__.load({
 
     function GeoLibreBody(props) {
       const [, bumpLang] = React.useReducer(function (n) { return n + 1 }, 0)
-      React.useEffect(function () { LANG_LISTENERS.add(bumpLang); return function () { LANG_LISTENERS.delete(bumpLang) } }, [])
+      React.useEffect(function () {
+        function onLang() { bumpLang(); setState(function (prev) { return prev.locale === LANG ? prev : Object.assign({}, prev, { locale: LANG }) }) }
+        LANG_LISTENERS.add(onLang)
+        return function () { LANG_LISTENERS.delete(onLang) }
+      }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
+      const [state, setState] = React.useState({ locale: LANG, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
       const iframeRef = React.useRef(null)
       const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
@@ -358,7 +362,7 @@ window.__ModuleLoader__.load({
           if (es) { try { es.close() } catch (e) { /* ignore */ } }
           clientId = ''
         }
-      }, [sessionId])
+      }, [sessionId, state.locale])
 
       const rootStyle = {
         display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0,
@@ -425,7 +429,7 @@ window.__ModuleLoader__.load({
               key: frameKey,
               ref: iframeRef,
               title: 'GeoLibre 地图工作台',
-              src: state.origin + '/?loading=true&embed=1',
+              src: state.origin + '/?loading=true&embed=1&locale=' + encodeURIComponent(state.locale || 'zh'),
               'data-geolibre-frame': 'm0',
               style: { flex: '1 1 auto', width: '100%', minHeight: 260, border: '0', display: 'block', background: '#fff' },
               allow: 'fullscreen; geolocation',

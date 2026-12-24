@@ -116,3 +116,10 @@
 - **Escape 关闭面板（已实测）**：在工作台 body 加 `window` keydown Escape：优先关 handoff 预览/结果，其次关 Activity 面板。实测打开 Activity 后按 Escape，面板关闭且按钮回到 `Activity`。限制：焦点在跨源 GeoLibre iframe 里时 Escape 不会冒泡到父文档，只在 DSH 外壳按键时生效。
 - **键盘可达性**：仍未做完整 Tab 顺序/焦点陷阱/读屏专项；本轮只验证了按钮可经无障碍 `Invoke`/`ExpandCollapse` 激活、Escape 可关面板。
 - 主题深/浅色、真实取消、完整 SQL 方言、保存冲突弹窗仍未做。
+
+## 第十一轮（把 DSH locale 传给 GeoLibre 自身：?locale=）
+
+- 用户反馈“geolibre 本身没有切换为英文”：DSH locale 只驱动了外壳控件。GeoLibre 有自己的 i18n（`i18next`，代码 `apps/geolibre-desktop/src/i18n/index.ts`），其初始语言解析优先 `?locale=` / `?lang=` 查询参数（其次持久化设置、浏览器语言、默认 en），可用码含 `en`、`zh` 等；embed API 没有 locale 设置命令。
+- 改动：Client 每次加载 iframe 时追加 `&locale=`（`state.locale`：DSH active 以 en 开头 → en，否则 zh）；`LANG_LISTENERS` 的监听同时更新 `state.locale`，主 effect 依赖从 `[sessionId]` 改为 `[sessionId, state.locale]`，切语言时清理旧 EventSource 并重新 `boot()`/重载 iframe，`loadProject` 重新加载默认项目。**切换语言会重载工作台（未保存的临时状态回到默认项目）。**
+- 重载插件后 `geolibre_status` 仍返回 connected / `Python authoring round trip`。
+- **尚未视觉验证**：准备截图时 CUA 返回 `SESSION_LOCKED`（Windows 桌面已锁），按规则停止 UI 操作，未能确认 GeoLibre 菜单是否已变英文。待解锁后应看到 GeoLibre 顶部菜单为英文（Project/Edit/View…）来确认。
