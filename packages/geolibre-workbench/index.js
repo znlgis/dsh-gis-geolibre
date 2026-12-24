@@ -15,7 +15,7 @@
 import http from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat, readFile } from 'node:fs/promises'
+import { stat, readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -89,6 +89,7 @@ export async function apply(ctx, config = {}) {
     projectFile: DEFAULT_PROJECT,
     dshOrigin: null,
     requestTimeoutMs: 30000,
+    workspaceRoots: [],
     ...config,
   }
 
@@ -105,12 +106,40 @@ export async function apply(ctx, config = {}) {
     startedAt: new Date().toISOString(),
   }
 
+  const workspaceRoots = (Array.isArray(cfg.workspaceRoots) ? cfg.workspaceRoots : []).map(r => path.resolve(String(r))).filter(Boolean)
+
+  function resolveWorkspacePath(input) {
+    if (typeof input !== 'string' || !input.trim()) throw Object.assign(new Error('path is required'), { code: 'E_VALIDATION' })
+    if (workspaceRoots.length === 0) throw Object.assign(new Error('No workspaceRoots are configured for the GeoLibre workbench'), { code: 'E_PERMISSION' })
+    const candidate = path.isAbsolute(input) ? path.resolve(input) : path.resolve(workspaceRoots[0], input)
+    const allowed = workspaceRoots.some(root => candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : root + path.sep))
+    if (!allowed) throw Object.assign(new Error('Path is outside the authorized workspace roots: ' + input), { code: 'E_PERMISSION' })
+    return candidate
+  }
+
+  function relativeWorkspacePath(p) {
+    for (const root of workspaceRoots) {
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep
+      if (p.startsWith(prefix)) return p.slice(prefix.length).split(path.sep).join('/')
+    }
+    return p
+  }
+
+  async function writeProjectAtomically(target, project) {
+    const json = JSON.stringify(project, null, 2) + '\n'
+    await mkdir(path.dirname(target), { recursive: true })
+    const temp = target + '.tmp-' + randomBytes(4).toString('hex')
+    await writeFile(temp, json, 'utf8')
+    await rename(temp, target)
+    return json.length
+  }
+
   // ── loopback GeoLibre origin ───────────────────────────────────────────────
   const grants = new Map()
   function mintGrant(filePath) {
     const id = randomBytes(18).toString('hex')
     grants.set(id, { path: filePath, expiresAt: Date.now() + GRANT_TTL_MS })
-    return { id, url: geoOrigin + '/r/' + id }
+    return { id, url: geoOrigin + '/r/' + id + '/' + encodeURIComponent(path.basename(filePath)) }
   }
 
   let geoOrigin = ''
@@ -175,7 +204,7 @@ export async function apply(ctx, config = {}) {
       return
     }
     if (pathname.startsWith('/r/')) {
-      const grantId = pathname.slice(3)
+      const grantId = pathname.slice(3).split('/')[0]
       const grant = grants.get(grantId)
       if (!grant) { res.writeHead(404); res.end('unknown grant'); return }
       if (grant.expiresAt < Date.now()) { grants.delete(grantId); res.writeHead(410); res.end('grant expired'); return }
@@ -266,7 +295,7 @@ export async function apply(ctx, config = {}) {
     })
     res.write('retry: 2000\n\n')
 
-    const conn = { clientId, sessionId, res, pending: new Map(), lastSeenAt: Date.now() }
+    const conn = { clientId, sessionId, res, pending: new Map(), lastSeenAt: Date.now(), projectPath: null }
     connections.set(clientId, conn)
     res.write('event: hello\ndata: ' + JSON.stringify({ clientId, sessionId, geoOrigin }) + '\n\n')
 
@@ -410,13 +439,238 @@ export async function apply(ctx, config = {}) {
     },
   }
 
+  // ── M1 tools (subset) ──────────────────────────────────────────────────────
+  const genericSchema = { type: 'object', additionalProperties: true }
+  const genericOutput = { schema: genericSchema, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] }
+
+  function sessionOf(exec) { return exec?.agent?.id ? String(exec.agent.id) : undefined }
+  function disconnected(sessionId) {
+    return { ok: false, connected: false, sessionId, code: 'E_NOT_CONNECTED', summary: 'No GeoLibre workbench is connected to this session. Open the GeoLibre workbench tab first.' }
+  }
+  function toolError(sessionId, err) {
+    return { ok: false, connected: true, sessionId, code: err?.code ?? 'E_INTERNAL', message: String(err?.message ?? err).slice(0, 800), summary: 'GeoLibre workbench error: ' + (err?.code ?? 'E_INTERNAL') }
+  }
+  function requireConn(exec) {
+    const sessionId = sessionOf(exec)
+    if (!sessionId) return { error: { ok: false, connected: false, code: 'E_NO_AGENT', summary: 'No agent/session is attached to this tool call.' } }
+    const conn = findConnection(sessionId)
+    if (!conn) return { sessionId, error: disconnected(sessionId) }
+    return { sessionId, conn }
+  }
+
+  const statusTool = {
+    name: 'geolibre_status',
+    host: 'independent',
+    description: 'Read the state of the GeoLibre workbench connected to this session: layers, viewport, renderer, project name/layer count and whether a project file is associated. No map changes.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: genericOutput,
+    async execute(_args, exec) {
+      const r = requireConn(exec); if (r.error) return r.error
+      try {
+        const [layers, viewport, renderer, summary] = await Promise.all([
+          callClient(r.conn, 'listLayers', {}), callClient(r.conn, 'getViewport', {}), callClient(r.conn, 'getRenderer', {}).catch(() => undefined), callClient(r.conn, 'getSummary', {}).catch(() => undefined),
+        ])
+        return {
+          ok: true, connected: true, sessionId: r.sessionId,
+          summary: 'GeoLibre workbench: ' + (Array.isArray(layers) ? layers.length : '?') + ' layer(s).',
+          layers: Array.isArray(layers) ? layers.map(l => ({ id: l.id, name: l.name, type: l.type, visible: l.visible })) : layers,
+          viewport, ...(typeof renderer === 'string' ? { renderer } : {}),
+          project: { name: summary?.projectName ?? null, layerCount: summary?.layerCount ?? null, stateSeq: summary?.stateSeq ?? null },
+          projectPath: r.conn.projectPath ? relativeWorkspacePath(r.conn.projectPath) : null,
+        }
+      } catch (err) { return toolError(r.sessionId, err) }
+    },
+  }
+
+  const renderTool = {
+    name: 'geolibre_render',
+    host: 'independent',
+    description: 'Capture a PNG of the current GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. M1 subset: only the current viewport; bbox and custom sizes are not supported yet.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      target: { type: 'string', enum: ['viewport', 'bbox'], description: 'Only viewport is supported in this M1 subset.' },
+      width: { type: 'number', description: 'Requested image width; currently advisory only (actual capture follows the workbench viewport).' },
+      height: { type: 'number', description: 'Requested image height; currently advisory only.' },
+    } },
+    output: { schema: genericSchema, render: (_a, v) => {
+      const blocks = [{ type: 'text', text: JSON.stringify(v) }]
+      if (v && v.ok && v.screenshot && v.screenshot.attachmentId) blocks.push({ type: 'image', attachment: v.screenshot })
+      return blocks
+    } },
+    async execute(args, exec) {
+      const r = requireConn(exec); if (r.error) return r.error
+      const target = args?.target ?? 'viewport'
+      if (target !== 'viewport') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_render only supports target=viewport in this M1 subset.', message: 'bbox rendering is not supported yet.' }
+      try {
+        const dataUrl = await callClient(r.conn, 'exportImage', {}, 60000)
+        if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) throw Object.assign(new Error('exportImage did not return a PNG data URL'), { code: 'E_VALIDATION' })
+        const png = Buffer.from(dataUrl.slice('data:image/png;base64,'.length), 'base64')
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+        const [shot] = await ctx.attachments.saveImages([{ data: png, mediaType: 'image/png', name: 'geolibre-map-' + stamp + '.png' }])
+        const summary = await callClient(r.conn, 'getSummary', {}).catch(() => undefined)
+        const viewport = await callClient(r.conn, 'getViewport', {}).catch(() => undefined)
+        return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Captured GeoLibre map: ' + shot.width + 'x' + shot.height + ' PNG.', screenshot: shot, docRevision: summary?.stateSeq ?? null, viewport: viewport ?? null, ...((args?.width || args?.height) ? { note: 'width/height are advisory in this M1 subset' } : {}) }
+      } catch (err) { return toolError(r.sessionId, err) }
+    },
+  }
+
+  const viewTool = {
+    name: 'geolibre_view',
+    host: 'independent',
+    description: 'Presentation-only actions on the GeoLibre workbench: set the camera view (center/zoom or bbox), highlight features by layer and ids, or clear the highlight. Does not modify stored project content and does not require a revision.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      action: { type: 'string', enum: ['set', 'highlight', 'clear'], description: 'set: move the camera; highlight: select/highlight features; clear: clear the highlight for a layer.' },
+      center: { type: 'array', items: { type: 'number' }, description: '[lng, lat] for action=set.' },
+      zoom: { type: 'number' }, bearing: { type: 'number' }, pitch: { type: 'number' },
+      bbox: { type: 'array', items: { type: 'number' }, description: '[west, south, east, north] for action=set.' },
+      layerId: { type: 'string' }, featureIds: { type: 'array', items: { type: 'string' } }, filter: { type: 'object', additionalProperties: true }, fit: { type: 'boolean' },
+    } },
+    output: genericOutput,
+    async execute(args, exec) {
+      const r = requireConn(exec); if (r.error) return r.error
+      try {
+        const action = args?.action
+        if (action === 'set') {
+          const payload = {}
+          if (typeof args.zoom === 'number') payload.zoom = args.zoom
+          if (Array.isArray(args.center) && args.center.length === 2) payload.center = args.center
+          if (typeof args.bearing === 'number') payload.bearing = args.bearing
+          if (typeof args.pitch === 'number') payload.pitch = args.pitch
+          if (Array.isArray(args.bbox) && args.bbox.length === 4) { delete payload.center; delete payload.zoom; payload.bbox = args.bbox }
+          if (Object.keys(payload).length === 0) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_view set needs bbox or center/zoom.' }
+          await callClient(r.conn, 'setView', payload)
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'View updated.', viewport: await callClient(r.conn, 'getViewport', {}) }
+        }
+        if (action === 'highlight') {
+          if (typeof args.layerId !== 'string' || !args.layerId) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_view highlight needs layerId.' }
+          const payload = { layerId: args.layerId }
+          if (Array.isArray(args.featureIds)) payload.featureIds = args.featureIds
+          if (args.filter && typeof args.filter === 'object') payload.filter = args.filter
+          if (typeof args.fit === 'boolean') payload.fit = args.fit
+          await callClient(r.conn, 'highlightFeature', payload)
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Highlight updated.' }
+        }
+        if (action === 'clear') {
+          if (typeof args.layerId !== 'string' || !args.layerId) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_view clear needs layerId.' }
+          await callClient(r.conn, 'highlightFeature', { layerId: args.layerId })
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Highlight cleared.' }
+        }
+        return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'Unknown geolibre_view action.' }
+      } catch (err) { return toolError(r.sessionId, err) }
+    },
+  }
+
+  const projectTool = {
+    name: 'geolibre_project',
+    host: 'independent',
+    description: 'Work with the .geolibre project of the connected GeoLibre workbench. Actions: save (write the current project, redacted, to a path inside the configured workspace roots; default is the last opened path), open (load a project file from the workspace), reload (reopen the last path), import (load a workspace data file as a new layer via addData). M1 subset: no confirmation UI or revision hash checks yet.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      action: { type: 'string', enum: ['save', 'open', 'reload', 'import', 'new'], description: 'Project action.' },
+      path: { type: 'string', description: 'Workspace-relative (or absolute inside a workspace root) path. Required for open/import/save (unless a project was already opened).' },
+      fit: { type: 'boolean', description: 'For import: fit the map to imported data (default true).' },
+      dataType: { type: 'string', description: 'For import: optional GeoLibre dataType hint.' },
+    } },
+    output: genericOutput,
+    async execute(args, exec) {
+      const r = requireConn(exec); if (r.error) return r.error
+      const action = args?.action
+      try {
+        if (action === 'save') {
+          const target = args.path ? resolveWorkspacePath(args.path) : r.conn.projectPath
+          if (!target) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_project save needs path (no project was opened from the workspace yet).' }
+          if (!r.conn.projectPath) { /* must still be inside roots */ resolveWorkspacePath(target) }
+          const state = await callClient(r.conn, 'getProjectState', {}, 15000)
+          const project = state?.project
+          if (!project || typeof project !== 'object') throw Object.assign(new Error('No project state available from GeoLibre'), { code: 'E_VALIDATION' })
+          const bytes = await writeProjectAtomically(target, project)
+          r.conn.projectPath = target
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Saved project to ' + relativeWorkspacePath(target) + ' (' + bytes + ' bytes, ' + (Array.isArray(project.layers) ? project.layers.length : '?') + ' layer(s)).', saved: true, path: relativeWorkspacePath(target), bytes, layers: Array.isArray(project.layers) ? project.layers.length : null }
+        }
+        if (action === 'open' || action === 'reload') {
+          const target = action === 'reload' ? r.conn.projectPath : resolveWorkspacePath(args?.path)
+          if (!target) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_project ' + action + ' needs path (or a previously opened project).' }
+          if (action === 'reload') resolveWorkspacePath(target)
+          const raw = await readFile(target, 'utf8').catch(() => { throw Object.assign(new Error('File not found: ' + relativeWorkspacePath(target)), { code: 'E_VALIDATION' }) })
+          let parsed
+          try { parsed = JSON.parse(raw) } catch { throw Object.assign(new Error('Not valid JSON: ' + relativeWorkspacePath(target)), { code: 'E_VALIDATION' }) }
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.layers)) throw Object.assign(new Error('Not a GeoLibre project (missing layers array)'), { code: 'E_VALIDATION' })
+          const grant = mintGrant(target)
+          await callClient(r.conn, 'loadProject', { url: grant.url }, 60000)
+          r.conn.projectPath = target
+          const layers = await callClient(r.conn, 'listLayers', {}).catch(() => null)
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Opened ' + relativeWorkspacePath(target) + ' (' + (parsed.name || 'unnamed') + ').', opened: true, path: relativeWorkspacePath(target), name: parsed.name || null, layers: Array.isArray(layers) ? layers.map(l => ({ id: l.id, name: l.name, type: l.type, visible: l.visible })) : null }
+        }
+        if (action === 'import') {
+          const target = resolveWorkspacePath(args?.path)
+          const info = await stat(target).catch(() => null)
+          if (!info || !info.isFile()) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'File not found: ' + relativeWorkspacePath(target) }
+          const grant = mintGrant(target)
+          const payload = { url: grant.url, fit: args.fit !== false }
+          if (typeof args.dataType === 'string') payload.dataType = args.dataType
+          const ids = await callClient(r.conn, 'addData', payload, 120000)
+          return { ok: true, connected: true, sessionId: r.sessionId, summary: 'Imported ' + relativeWorkspacePath(target) + ' (' + (Array.isArray(ids) ? ids.length : '?') + ' new layer(s)).', imported: true, layerIds: ids, path: relativeWorkspacePath(target) }
+        }
+        if (action === 'new') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_project new is not supported in this M1 subset.' }
+        return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'Unknown geolibre_project action.' }
+      } catch (err) { return toolError(r.sessionId, err) }
+    },
+  }
+
+  const queryTool = {
+    name: 'geolibre_query',
+    host: 'independent',
+    description: 'Bounded read-only summary of a layer in the connected GeoLibre workbench: feature count and per-field type/non-null count/distinct count/numeric min/max/mean. M1 subset: mode summary only; no SQL or row dumps.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      layerId: { type: 'string', description: 'Target layer id; defaults to the first layer.' },
+      mode: { type: 'string', enum: ['summary', 'schema', 'sql'], description: 'Only summary is supported in this M1 subset.' },
+    } },
+    output: genericOutput,
+    async execute(args, exec) {
+      const r = requireConn(exec); if (r.error) return r.error
+      const mode = args?.mode ?? 'summary'
+      if (mode !== 'summary') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_UNSUPPORTED', summary: 'geolibre_query only supports mode=summary in this M1 subset.' }
+      try {
+        const state = await callClient(r.conn, 'getProjectState', {}, 15000)
+        const project = state?.project
+        const layers = Array.isArray(project?.layers) ? project.layers : []
+        if (layers.length === 0) return { ok: true, connected: true, sessionId: r.sessionId, summary: 'No layers in the project.', featureCount: 0, fields: [] }
+        const layer = args?.layerId ? layers.find(l => l.id === args.layerId) : layers[0]
+        if (!layer) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'No layer with id ' + String(args?.layerId) }
+        let features = Array.isArray(layer.geojson?.features) ? layer.geojson.features : (Array.isArray(layer.features) ? layer.features : null)
+        let source = 'inline'
+        if (!features) { features = await callClient(r.conn, 'getLayerFeatures', { layerId: layer.id }, 30000).catch(() => null); source = 'getLayerFeatures' }
+        if (!Array.isArray(features)) return { ok: true, connected: true, sessionId: r.sessionId, layerId: layer.id, summary: 'No inline features are available for layer ' + layer.id + '.', featureCount: null, fields: [] }
+        if (features.length > 50000) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_TOO_LARGE', summary: 'Layer has ' + features.length + ' features; summary above 50000 features is not supported in this subset.' }
+        const fields = new Map()
+        for (const f of features) {
+          const props = f?.properties && typeof f.properties === 'object' ? f.properties : {}
+          for (const [k, v] of Object.entries(props)) {
+            if (!fields.has(k)) fields.set(k, { name: k, types: new Set(), nonNull: 0, distinct: new Set(), numeric: 0, sum: 0, min: Infinity, max: -Infinity })
+            const s = fields.get(k)
+            if (v === null || v === undefined || v === '') continue
+            s.nonNull += 1
+            s.types.add(typeof v)
+            if (s.distinct.size < 1000) s.distinct.add(typeof v === 'object' ? JSON.stringify(v) : String(v))
+            if (typeof v === 'number' && Number.isFinite(v)) { s.numeric += 1; s.sum += v; if (v < s.min) s.min = v; if (v > s.max) s.max = v }
+          }
+        }
+        const out = [...fields.values()].slice(0, 40).map(s => ({ name: s.name, type: [...s.types].join('/') || 'unknown', nonNull: s.nonNull, distinct: s.distinct.size, ...(s.numeric > 0 ? { numericCount: s.numeric, min: s.min, max: s.max, mean: Number((s.sum / s.numeric).toFixed(6)) } : {}) }))
+        return { ok: true, connected: true, sessionId: r.sessionId, layerId: layer.id, layerName: layer.name ?? null, featureCount: features.length, geometryTypes: [...new Set(features.map(f => f?.geometry?.type).filter(Boolean))], fields: out, source, truncatedFields: fields.size > 40, summary: 'Layer ' + layer.id + ': ' + features.length + ' feature(s), ' + fields.size + ' field(s).' }
+      } catch (err) { return toolError(r.sessionId, err) }
+    },
+  }
+
   ctx.effect(() => {
     const disposers = []
-    disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m0/events', auth: 'required', handler: handleEventsRoute }))
-    disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m0/ack', auth: 'required', handler: handleAckRoute }))
+    disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/events', auth: 'required', handler: handleEventsRoute }))
+    disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/ack', auth: 'required', handler: handleAckRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m0/config', auth: 'required', handler: handleConfigRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m0/status', auth: 'required', handler: handleStatusRoute }))
     disposers.push(ctx.tools.register(probeTool))
+    disposers.push(ctx.tools.register(statusTool))
+    disposers.push(ctx.tools.register(renderTool))
+    disposers.push(ctx.tools.register(viewTool))
+    disposers.push(ctx.tools.register(projectTool))
+    disposers.push(ctx.tools.register(queryTool))
     return () => {
       clearInterval(ssePing)
       for (const conn of [...connections.values()]) {

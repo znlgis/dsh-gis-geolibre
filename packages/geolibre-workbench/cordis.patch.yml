@@ -4,3 +4,5 @@
       config:
         runtimeDir: 'D:/self/code/GeoLibre/apps/geolibre-desktop/dist'
         requestTimeoutMs: 30000
+        workspaceRoots:
+          - 'D:/self/code/dsh-gis-geolibre'

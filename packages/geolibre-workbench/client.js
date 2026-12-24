@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     function GeoLibreBody(props) {
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false })
+      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0 })
       const iframeRef = React.useRef(null)
       const [frameKey, setFrameKey] = React.useState(0)
 
@@ -59,6 +59,29 @@ window.__ModuleLoader__.load({
         let config = null
         let started = false
         let lastMsg = ''
+        let projectState = null
+        let projectStateSeq = 0
+        var stateWaiters = []
+        let embedReady = false
+        let seqCounter = 0
+
+        function notifyState(msg) {
+          projectState = msg.project
+          projectStateSeq += 1
+          const waiters = stateWaiters.slice(); stateWaiters = []
+          for (const w of waiters) { clearTimeout(w.timer); w.resolve({ project: projectState, seq: projectStateSeq }) }
+        }
+
+        function requestProjectState(timeoutMs) {
+          return new Promise((resolve, reject) => {
+            const frame = iframeRef.current
+            if (!frame || !frame.contentWindow) { reject(new Error('GeoLibre iframe is not ready')); return }
+            const waiter = { resolve, reject }
+            waiter.timer = setTimeout(() => { stateWaiters = stateWaiters.filter(w => w !== waiter); reject(new Error('GeoLibre did not send project state in time')) }, timeoutMs || 8000)
+            stateWaiters.push(waiter)
+            try { frame.contentWindow.postMessage({ type: 'geolibre:request-state' }, origin) } catch (e) { clearTimeout(waiter.timer); reject(e) }
+          })
+        }
 
         const set = (patch) => { if (alive) setState(prev => Object.assign({}, prev, patch)) }
 
@@ -75,7 +98,7 @@ window.__ModuleLoader__.load({
 
         async function postAck(body) {
           try {
-            await fetch('/geolibre-m0/ack', {
+            await fetch('/geolibre-m1/ack', {
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'content-type': 'application/json' },
@@ -90,6 +113,14 @@ window.__ModuleLoader__.load({
           const requestId = req && req.requestId
           const method = req && req.method
           if (!requestId || !method) return
+          if (method === 'getProjectState') {
+            requestProjectState(8000).then(v => postAck({ clientId, requestId, ok: true, result: v }), err => postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }))
+            return
+          }
+          if (method === 'getSummary') {
+            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady } })
+            return
+          }
           if (!EMBED_METHODS.has(method)) {
             postAck({ clientId, requestId, ok: false, error: 'Unsupported embed method: ' + method })
             return
@@ -105,7 +136,7 @@ window.__ModuleLoader__.load({
         function startChannel() {
           if (es) return
           set({ phase: 'channel', detail: '正在打开事件通道' })
-          es = new EventSource('/geolibre-m0/events?clientId=' + encodeURIComponent(clientId) + '&sessionId=' + encodeURIComponent(sessionId || ''))
+          es = new EventSource('/geolibre-m1/events?clientId=' + encodeURIComponent(clientId) + '&sessionId=' + encodeURIComponent(sessionId || ''))
           es.addEventListener('hello', () => { set({ phase: 'connected', detail: '会话 ' + String(sessionId || '?').slice(0, 8), error: '' }) })
           es.addEventListener('request', handleRequest)
           es.addEventListener('error', () => { set({ detail: 'EventSource 重连中' }) })
@@ -133,6 +164,17 @@ window.__ModuleLoader__.load({
           if (event.origin !== origin) return
           const msg = event.data
           if (!msg || typeof msg !== 'object') return
+          const mtype = typeof msg.type === 'string' ? msg.type : ''
+          if (mtype === 'geolibre:ready') { embedReady = true; try { frame.contentWindow.postMessage({ type: 'geolibre:request-state' }, origin) } catch (e) { /* ignore */ } return }
+          if (mtype === 'geolibre:state') {
+            if (msg.project && typeof msg.project === 'object') {
+              notifyState(msg)
+              const layers = Array.isArray(msg.project.layers) ? msg.project.layers.length : 0
+              set({ projectName: String(msg.project.name || ''), layers, rev: projectStateSeq })
+            }
+            return
+          }
+          if (mtype === 'geolibre:error') { set({ error: 'GeoLibre: ' + String(msg.message || 'error') }); return }
           if (msg.source !== 'geolibre') return
           if (msg.type === 'ack' && msg.payload) {
             const p = pending.get(msg.payload.requestId)
@@ -181,6 +223,8 @@ window.__ModuleLoader__.load({
           window.removeEventListener('message', onMessage)
           for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('workbench tab closed')) }
           pending.clear()
+          for (const w of stateWaiters) { clearTimeout(w.timer); w.reject(new Error('workbench tab closed')) }
+          stateWaiters = []
           if (es) { try { es.close() } catch (e) { /* ignore */ } }
           clientId = ''
         }
@@ -205,6 +249,8 @@ window.__ModuleLoader__.load({
             statusLabel(state.phase)),
           state.detail ? h('span', { style: { opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 80px' } }, state.detail) : null,
           state.layers !== null ? h('span', { style: { opacity: 0.7 } }, '图层 ' + state.layers) : null,
+          state.projectName ? h('span', { style: { opacity: 0.7, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 180 } }, state.projectName) : null,
+          state.rev ? h('span', { style: { opacity: 0.5 } }, 'r' + state.rev) : null,
           state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
         ),
         state.origin
@@ -212,7 +258,7 @@ window.__ModuleLoader__.load({
               key: frameKey,
               ref: iframeRef,
               title: 'GeoLibre 地图工作台',
-              src: state.origin + '/?loading=true',
+              src: state.origin + '/?loading=true&embed=1',
               'data-geolibre-frame': 'm0',
               style: { flex: '1 1 auto', width: '100%', minHeight: 260, border: '0', display: 'block', background: '#fff' },
               allow: 'fullscreen; geolocation',
@@ -264,7 +310,7 @@ window.__ModuleLoader__.load({
             id: 'open',
             order: 32,
             title: () => 'GeoLibre 地图',
-            description: () => '打开本地 GeoLibre 地图工作台（M0 探针）',
+            description: () => '打开本地 GeoLibre 地图工作台',
           }],
         }), 'geolibre-workbench: tab type')
       },
