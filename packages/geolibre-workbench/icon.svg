@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="GeoLibre workbench">
+  <rect x="3" y="5" width="30" height="26" rx="4" fill="#e8f3ec" stroke="#2f7d4f" stroke-width="2"/>
+  <path d="M6 23 L13 15 L19 20 L24 13 L30 21" fill="none" stroke="#2f7d4f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24" cy="11" r="2.2" fill="#2f7d4f"/>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GeoLibre 地图工作台（M0 探针）",
+    "description": "在右侧栏嵌入本地托管的 GeoLibre 地图，并提供返回图层、视口与截图的探针工具。"
+  }
+}

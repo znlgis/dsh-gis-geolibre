@@ -1,0 +1,6 @@
+- insert:
+    - id: geolibre-workbench
+      name: '@local/dsh-gis-geolibre'
+      config:
+        runtimeDir: 'D:/self/code/GeoLibre/apps/geolibre-desktop/dist'
+        requestTimeoutMs: 30000

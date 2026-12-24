@@ -1,0 +1,273 @@
+/**
+ * M0 probe Client plugin.
+ *
+ * Registers the GeoLibre workbench as a right-sidebar tab type and its body:
+ * an iframe pointed at the loopback GeoLibre origin (learned from the Host),
+ * a postMessage bridge for the embed API v2, and an EventSource channel that
+ * receives probe requests from the Host tool and posts their acknowledgements.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-gis-geolibre',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const PLUGIN_ID = '@local/dsh-gis-geolibre'
+    const KIND = 'geolibre-workbench'
+    const EMBED_METHODS = new Set([
+      'listLayers', 'getViewport', 'getRenderer', 'exportImage', 'setView',
+      'highlightFeature', 'setLayerVisibility', 'setFilter', 'addLayer', 'addData',
+      'getLayerFeatures', 'getDrawnFeatures', 'loadProject', 'openTool', 'setRenderer',
+    ])
+
+    function newId() {
+      try { if (crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID() } catch (e) { /* ignore */ }
+      return 'c_' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+    }
+
+    async function readJson(response) {
+      const text = await response.text()
+      try { return JSON.parse(text) } catch (e) { return { raw: text } }
+    }
+
+    function statusLabel(phase) {
+      switch (phase) {
+        case 'boot': return '启动中…'
+        case 'config': return '读取托管配置…'
+        case 'iframe-loading': return 'GeoLibre 加载中…'
+        case 'project-loading': return '项目加载中…'
+        case 'channel': return '连接 DSH 通道…'
+        case 'connected': return '已连接 DSH'
+        case 'error': return '出错'
+        default: return phase
+      }
+    }
+
+    function GeoLibreBody(props) {
+      const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
+      const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
+      const [state, setState] = React.useState({ phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false })
+      const iframeRef = React.useRef(null)
+      const [frameKey, setFrameKey] = React.useState(0)
+
+      React.useEffect(() => {
+        let alive = true
+        let es = null
+        let clientId = newId()
+        const pending = new Map()
+        let seq = 0
+        let origin = ''
+        let config = null
+        let started = false
+        let lastMsg = ''
+
+        const set = (patch) => { if (alive) setState(prev => Object.assign({}, prev, patch)) }
+
+        function sendEmbed(type, payload, timeoutMs) {
+          return new Promise((resolve, reject) => {
+            const frame = iframeRef.current
+            if (!frame || !frame.contentWindow || !origin) { reject(new Error('GeoLibre iframe is not ready')); return }
+            const requestId = 'c-' + (++seq)
+            const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('GeoLibre embed command timed out: ' + type)) }, timeoutMs || 30000)
+            pending.set(requestId, { resolve, reject, timer })
+            frame.contentWindow.postMessage({ v: 2, type, payload: payload || {}, requestId }, origin)
+          })
+        }
+
+        async function postAck(body) {
+          try {
+            await fetch('/geolibre-m0/ack', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            })
+          } catch (e) { /* the channel may be reconnecting */ }
+        }
+
+        function handleRequest(ev) {
+          let req
+          try { req = JSON.parse(ev.data) } catch (e) { return }
+          const requestId = req && req.requestId
+          const method = req && req.method
+          if (!requestId || !method) return
+          if (!EMBED_METHODS.has(method)) {
+            postAck({ clientId, requestId, ok: false, error: 'Unsupported embed method: ' + method })
+            return
+          }
+          sendEmbed(method, req.params || {}, 30000).then(result => {
+            if (method === 'listLayers' && Array.isArray(result)) set({ layers: result.length })
+            postAck({ clientId, requestId, ok: true, result })
+          }, err => {
+            postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) })
+          })
+        }
+
+        function startChannel() {
+          if (es) return
+          set({ phase: 'channel', detail: '正在打开事件通道' })
+          es = new EventSource('/geolibre-m0/events?clientId=' + encodeURIComponent(clientId) + '&sessionId=' + encodeURIComponent(sessionId || ''))
+          es.addEventListener('hello', () => { set({ phase: 'connected', detail: '会话 ' + String(sessionId || '?').slice(0, 8), error: '' }) })
+          es.addEventListener('request', handleRequest)
+          es.addEventListener('error', () => { set({ detail: 'EventSource 重连中' }) })
+          es.addEventListener('open', () => set({ error: '' }))
+        }
+
+        async function startProject() {
+          if (started) return
+          started = true
+          set({ phase: 'project-loading' })
+          try {
+            await sendEmbed('loadProject', { url: config.projectUrl }, 60000)
+            set({ projectLoaded: true })
+            startChannel()
+          } catch (err) {
+            started = false
+            set({ phase: 'error', error: 'loadProject: ' + String((err && err.message) || err) })
+          }
+        }
+
+        function onMessage(event) {
+          if (!alive || !origin) return
+          const frame = iframeRef.current
+          if (!frame || event.source !== frame.contentWindow) return
+          if (event.origin !== origin) return
+          const msg = event.data
+          if (!msg || typeof msg !== 'object') return
+          if (msg.source !== 'geolibre') return
+          if (msg.type === 'ack' && msg.payload) {
+            const p = pending.get(msg.payload.requestId)
+            if (p) {
+              pending.delete(msg.payload.requestId)
+              clearTimeout(p.timer)
+              if (msg.payload.ok) p.resolve(msg.payload.result)
+              else p.reject(new Error(String(msg.payload.error || 'GeoLibre command failed')))
+            }
+            return
+          }
+          if (msg.type === 'ready') {
+            lastMsg = 'ready v' + (msg.payload && msg.payload.version)
+            set({ phase: 'iframe-loading', detail: 'embed ' + lastMsg })
+            startProject()
+            return
+          }
+          if (msg.type === 'projectLoaded') {
+            set({ projectLoaded: true, detail: '已加载项目 ' + String((msg.payload && msg.payload.name) || '') })
+            return
+          }
+        }
+
+        async function boot() {
+          if (!sessionId) { set({ phase: 'error', error: 'missing sessionId prop' }); return }
+          window.addEventListener('message', onMessage)
+          try {
+            set({ phase: 'config' })
+            const response = await fetch('/geolibre-m0/config', { credentials: 'same-origin', headers: { accept: 'application/json' } })
+            if (!response.ok) throw new Error('config HTTP ' + response.status)
+            config = await response.json()
+            if (!alive) return
+            origin = config.origin
+            set({ origin, detail: 'host ' + origin, phase: 'iframe-loading' })
+            setFrameKey(k => k + 1)
+            if (!config.runtimePresent) set({ error: 'GeoLibre 构建目录为空：请先构建并配置 runtimeDir' })
+          } catch (err) {
+            set({ phase: 'error', error: 'config: ' + String((err && err.message) || err) })
+          }
+        }
+
+        boot()
+
+        return () => {
+          alive = false
+          window.removeEventListener('message', onMessage)
+          for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('workbench tab closed')) }
+          pending.clear()
+          if (es) { try { es.close() } catch (e) { /* ignore */ } }
+          clientId = ''
+        }
+      }, [sessionId])
+
+      const rootStyle = {
+        display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0,
+        color: 'var(--dsw-alias-label-primary, #1f2328)',
+        background: 'var(--dsw-alias-bg-base, transparent)',
+        font: 'inherit',
+      }
+      const barStyle = {
+        display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px',
+        borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))',
+        fontSize: 12, lineHeight: '18px', flex: '0 0 auto', flexWrap: 'wrap',
+      }
+      const dotColor = state.phase === 'connected' ? '#2f9e5b' : state.phase === 'error' ? '#cc3a3a' : '#c99a2e'
+      return h('div', { 'data-geolibre-workbench': 'm0', style: rootStyle },
+        h('div', { style: barStyle },
+          h('span', { 'data-geolibre-status': state.phase, 'aria-live': 'polite', style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
+            h('span', { 'aria-hidden': true, style: { width: 8, height: 8, borderRadius: '50%', background: dotColor, display: 'inline-block' } }),
+            statusLabel(state.phase)),
+          state.detail ? h('span', { style: { opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 80px' } }, state.detail) : null,
+          state.layers !== null ? h('span', { style: { opacity: 0.7 } }, '图层 ' + state.layers) : null,
+          state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
+        ),
+        state.origin
+          ? h('iframe', {
+              key: frameKey,
+              ref: iframeRef,
+              title: 'GeoLibre 地图工作台',
+              src: state.origin + '/?loading=true',
+              'data-geolibre-frame': 'm0',
+              style: { flex: '1 1 auto', width: '100%', minHeight: 260, border: '0', display: 'block', background: '#fff' },
+              allow: 'fullscreen; geolocation',
+            })
+          : h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', opacity: 0.7, fontSize: 13 } }, '正在准备 GeoLibre 工作台…')
+      )
+    }
+
+    function OpenButton(props) {
+      const ctx = props.ctx
+      return h('button', {
+        type: 'button',
+        title: '打开 GeoLibre 地图工作台',
+        'data-geolibre-open': 'm0',
+        onClick: () => { try { ctx.sidebarRight.openTab(KIND) } catch (e) { console.error('[geolibre-workbench] openTab failed', e) } },
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', cursor: 'pointer',
+          border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999,
+          background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, lineHeight: '20px',
+        },
+      }, 'GeoLibre 地图')
+    }
+
+    function makeOpenButton(ctx) {
+      return function GeoLibreOpenButton() { return OpenButton({ ctx }) }
+    }
+
+    return {
+      inject: ['slots', 'sidebarRightTabs', 'sidebarRight'],
+      apply(ctx) {
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: PLUGIN_ID,
+        }, GeoLibreBody))
+
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'geolibre-m0-open',
+          order: 90,
+        }, makeOpenButton(ctx)))
+
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: PLUGIN_ID,
+          kind: KIND,
+          multiple: true,
+          priority: 'extension',
+          title: () => 'GeoLibre 工作台',
+          guide: [{
+            id: 'open',
+            order: 32,
+            title: () => 'GeoLibre 地图',
+            description: () => '打开本地 GeoLibre 地图工作台（M0 探针）',
+          }],
+        }), 'geolibre-workbench: tab type')
+      },
+    }
+  },
+})

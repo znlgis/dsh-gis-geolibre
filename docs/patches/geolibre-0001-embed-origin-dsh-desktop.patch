@@ -1,0 +1,72 @@
+diff --git a/apps/geolibre-desktop/src/lib/deployment-policy.ts b/apps/geolibre-desktop/src/lib/deployment-policy.ts
+index ac0496b8..2e5768c0 100644
+--- a/apps/geolibre-desktop/src/lib/deployment-policy.ts
++++ b/apps/geolibre-desktop/src/lib/deployment-policy.ts
+@@ -129,7 +129,9 @@ type Result<T> = { value: T } | { error: string };
+ 
+ const SHARE_URL = /^(off|https?:\/\/\S+)$/;
+ const COLLAB_URL = /^wss?:\/\/\S+$/;
+-const EMBED_ORIGIN = /^(\*|https?:\/\/[^/\s]+)$/;
++// The allowlist accepts http(s) origins and one exact custom-scheme origin:
++// DSH Desktop's Electron app page (`dsh-app://app`). The wildcard is unchanged.
++const EMBED_ORIGIN = /^(\*|https?:\/\/[^/\s]+|dsh-app:\/\/[^/\s]+)$/;
+ const GEOLENS_URL = /^(off|same-origin|https?:\/\/\S+)$/;
+ /**
+  * Same source as OVERPASS_URL_PATTERN in osm-downloader-api.ts and the schema.
+diff --git a/apps/geolibre-desktop/src/lib/embed-api.ts b/apps/geolibre-desktop/src/lib/embed-api.ts
+index 21e02a1a..e56206a1 100644
+--- a/apps/geolibre-desktop/src/lib/embed-api.ts
++++ b/apps/geolibre-desktop/src/lib/embed-api.ts
+@@ -69,12 +69,15 @@ export function parseEmbedOrigins(raw: unknown): string[] {
+     }
+     let origin: string;
+     try {
+-      origin = new URL(value).origin;
++      const url = new URL(value);
++      // `new URL("mailto:a@b").origin` is the string "null". DSH Desktop's
++      // Electron app page is the one custom-scheme host admitted by the
++      // deployment policy (dsh-app://app); MessageEvent.origin reports that
++      // origin verbatim, so keep the scheme+host for it instead of dropping it.
++      origin = url.origin === "null" && url.protocol === "dsh-app:" ? url.protocol + "//" + url.host : url.origin;
+     } catch {
+       continue;
+     }
+-    // `new URL("mailto:a@b").origin` is the string "null"; reject those rather
+-    // than storing a value that can never match a real host.
+     if (!origin || origin === "null") continue;
+     if (!origins.includes(origin)) origins.push(origin);
+   }
+diff --git a/schema/deployment.schema.json b/schema/deployment.schema.json
+index fdd5452d..f579f3b1 100644
+--- a/schema/deployment.schema.json
++++ b/schema/deployment.schema.json
+@@ -209,7 +209,7 @@
+           "type": "array",
+           "items": {
+             "type": "string",
+-            "pattern": "^(\\*|https?://[^/\\s]+)$"
++            "pattern": "^(\\*|https?://[^/\\s]+|dsh-app://[^/\\s]+)$"
+           },
+           "uniqueItems": true,
+           "description": "Origins allowed to drive a framed app; \"*\" for any."
+diff --git a/tests/embed-api.test.ts b/tests/embed-api.test.ts
+index c43ce181..f7c9178a 100644
+--- a/tests/embed-api.test.ts
++++ b/tests/embed-api.test.ts
+@@ -92,6 +92,16 @@ describe("parseEmbedOrigins", () => {
+     assert.deepEqual(parseEmbedOrigins("*"), ["*"]);
+   });
+ 
++  it("keeps the exact DSH Desktop custom-scheme origin", () => {
++    assert.deepEqual(parseEmbedOrigins("dsh-app://app, https://portal.example.com"), [
++      "dsh-app://app",
++      "https://portal.example.com",
++    ]);
++    assert.deepEqual(parseEmbedOrigins("dsh-app://app/some/path"), ["dsh-app://app"]);
++    assert.deepEqual(parseEmbedOrigins("other-scheme://host"), []);
++  });
++
++
+   it("returns an empty list for an unset value", () => {
+     assert.deepEqual(parseEmbedOrigins(undefined), []);
+     assert.deepEqual(parseEmbedOrigins(""), []);
