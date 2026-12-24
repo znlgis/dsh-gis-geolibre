@@ -502,6 +502,7 @@ window.__ModuleLoader__.load({
           id: PLUGIN_ID,
           kind: KIND,
           multiple: true,
+          keepMounted: true,
           priority: 'extension',
           title: () => 'GeoLibre 工作台',
           guide: [{

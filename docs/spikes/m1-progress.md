@@ -90,3 +90,15 @@
 - **`geolibre_project new`（已实测）**：以当前项目设置（basemap/样式等）去掉 `layers` 与选择、`name` 用传参或 Untitled Project，`flag:'wx'` 独占写入（不覆盖，已存在返回 `E_EXISTS`），随后 `loadProject` 载入并重置修订（doc=1/clean）。实测 new `.m1-new.geolibre` → name “M1 Empty”、0 层、8,268 B；对已存在路径再 new → `E_EXISTS`。
 - **审计 UI + 全工具审计（已实测）**：`withAudit` 包装全部 6 个工具，记录 `sessionId`/action/参数摘要/ok/code/耗时；`/geolibre-m1/audit` 支持 `?sessionId=` 过滤；工作台顶栏新增**“操作记录 / 收起记录”**按钮，打开面板显示当前会话最近 100 条（时间、action、错误码、路径/SQL 摘要）带“刷新/关闭”。实测 CUA 点击后看到 `tool:geolibre_project × E_CONFIRMATION_REQUIRED / E_REVISION_CONFLICT / E_UNSAVED_CHANGES` 等条目。仍是内存记录，Host 重载即清空。
 - **仍未做**：主题/locale 逐项核对与键盘可达性专项（本轮未做）；双会话同时在线；真实 `AbortSignal` 取消实测；完整 SQL 方言（GROUP BY/JOIN/表达式投影）；保存冲突 UI 弹窗。
+
+## 第八轮（双会话同时在线；其余项的边界）
+
+- **双会话同时在线（已实测）**：阅读 DSH `dsh-client-ui-sidebar-right` 的 tab 注册契约发现 `keepMounted: true` 可让侧栏 tab 在会话切换/隐藏后继续挂载（`retainsBody` / `keepTabMounted`）。已在 `sidebarRightTabs.register` 为 `geolibre-workbench` 加上 `keepMounted: true`。
+  - 实测：会话 1 工作台已连接 → 切到会话 2，其右栏也恢复 GeoLibre 工作台（加载 sample）→ 此时在会话 1 调 `geolibre_status` 仍返回 `connected: true`、`Python authoring round trip`（改动前会得到 `E_NOT_CONNECTED`）。这证明会话 1 的 SSE 连接在切走后仍存活，双会话可同时保持各自连接（连接按 `clientId` 存，工具按 `sessionId` 找）。仍未做：从会话 2 的 agent 侧工具调用验证（当前只能从本会话调用工具）。
+- **主题 / locale / 键盘可达性：未做代码改动，如实记为未完成。**
+  - 主题：外壳使用 `--dsw-alias-*` CSS 变量（含 fallback），但未在深/浅色设置下逐项截图核对。
+  - locale：未接入 `ctx.locale`，外壳字符串仍为硬编码中文；未做英文界面。
+  - 键盘可达性：按钮均为原生 `<button type="button">`、面板有 `role="region"`/`aria-label`、审计面板有 `aria-expanded`；但未做完整 Tab 顺序/焦点陷阱/Esc 关闭/屏幕阅读器专项测试。
+- **真实 `AbortSignal` 取消**：仍未触发实测（工具调用被平台 await，本会话无法在中途注入取消）。
+- **完整 SQL 方言（GROUP BY/JOIN/表达式投影）**：未做。
+- **保存冲突 UI 弹窗**：未做（仅 409 `E_REVISION_CONFLICT` 响应）。
