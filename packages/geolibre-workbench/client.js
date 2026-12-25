@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
       }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
+      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', saveConflict: null, saveConfirm: null, auditOpen: false, auditEntries: [], auditError: '' })
       const iframeRef = React.useRef(null)
       const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
@@ -344,14 +344,47 @@ window.__ModuleLoader__.load({
           set({ auditOpen: auditIsOpen, auditError: '' })
           if (auditIsOpen) await loadAudit()
         }
+        let conflictCurrent = null
+        let pendingSaveExpected = null
         async function saveViaUi() {
-          set({ saveState: 'saving', saveMessage: '' })
+          set({ saveState: 'checking', saveMessage: '', saveConflict: null, saveConfirm: null })
           try {
-            const d = await postJson('/geolibre-m1/save', { sessionId })
-            set({ saveState: 'saved', saveMessage: '已保存到工作区：' + String((d && d.path) || '') + '（' + String((d && d.bytes) || 0) + ' 字节）' })
+            const rv = await fetch('/geolibre-m1/revision?sessionId=' + encodeURIComponent(sessionId || ''), { credentials: 'same-origin', headers: { accept: 'application/json' } })
+            const rev = await rv.json().catch(function () { return {} })
+            if (!rv.ok || rev.ok === false) throw new Error(rev.message || ('HTTP ' + rv.status))
+            pendingSaveExpected = rev.docRevision
+            set({ saveState: 'confirm', saveConfirm: { expected: rev.docRevision }, saveMessage: '' })
           } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
         }
-        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi, toggleAudit, loadAudit }
+        async function confirmSave() {
+          if (pendingSaveExpected === null) return
+          const expected = pendingSaveExpected
+          set({ saveState: 'saving', saveConfirm: null, saveMessage: '' })
+          try {
+            const res = await fetch('/geolibre-m1/save', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, expectedDocRevision: expected }) })
+            const d = await res.json().catch(function () { return {} })
+            if (res.status === 409 && d.code === 'E_REVISION_CONFLICT') {
+              conflictCurrent = d.docRevision
+              set({ saveState: 'conflict', saveConflict: { expected, current: d.docRevision }, saveMessage: String(d.message || '项目已变化，请确认是否覆盖最新版本。') })
+              return
+            }
+            if (!res.ok || d.ok === false) throw new Error(d.message || d.error || ('HTTP ' + res.status))
+            pendingSaveExpected = null
+            set({ saveState: 'saved', saveMessage: '已保存到工作区：' + String(d.path || '') + '（' + String(d.bytes || 0) + ' 字节 · docRevision ' + String(d.docRevision) + '）' })
+          } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        function cancelSaveConfirm() { pendingSaveExpected = null; set({ saveState: 'idle', saveConfirm: null, saveMessage: '' }) }
+        async function overwriteAfterConflict() {
+          if (conflictCurrent === null) return
+          set({ saveState: 'saving', saveConflict: null })
+          try {
+            const d = await postJson('/geolibre-m1/save', { sessionId, expectedDocRevision: conflictCurrent })
+            conflictCurrent = null
+            set({ saveState: 'saved', saveMessage: '已用最新版本保存：' + String(d.path || '') + '（' + String(d.bytes || 0) + ' 字节 · docRevision ' + String(d.docRevision) + '）' })
+          } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        function cancelSaveConflict() { conflictCurrent = null; set({ saveState: 'idle', saveConflict: null, saveMessage: '' }) }
+        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi, confirmSave, cancelSaveConfirm, toggleAudit, loadAudit, overwriteAfterConflict, cancelSaveConflict }
 
         boot()
 
@@ -417,6 +450,17 @@ window.__ModuleLoader__.load({
             )
           : null,
         state.saveMessage ? h('div', { role: 'status', style: { padding: '4px 10px', fontSize: 12, color: state.saveState === 'error' ? '#cc3a3a' : 'inherit' } }, state.saveMessage) : null,
+        state.saveConfirm ? h('div', { role: 'region', 'aria-label': '保存确认', 'data-geolibre-save-confirm': 'm1', style: panelStyle },
+          h('span', null, t2('将在 docRevision ', 'Will save at docRevision ') + state.saveConfirm.expected + t2(' 基础上保存。确认保存？', '. Save now?')),
+          h('button', { type: 'button', 'data-geolibre-action': 'save-confirm', onClick: function () { if (actions.current.confirmSave) actions.current.confirmSave() }, style: actionBtn }, t2('确认保存', 'Confirm save')),
+          h('button', { type: 'button', 'data-geolibre-action': 'save-confirm-cancel', onClick: function () { if (actions.current.cancelSaveConfirm) actions.current.cancelSaveConfirm() }, style: actionBtn }, t2('取消', 'Cancel'))) : null,
+        state.saveConflict ? h('div', { role: 'alertdialog', 'aria-label': '保存冲突', 'data-geolibre-save-conflict': 'm1', style: panelStyle },
+          h('strong', null, t2('保存冲突', 'Save conflict')),
+          h('div', { style: { margin: '4px 0' } }, state.saveMessage),
+          h('div', { style: { opacity: 0.8, marginBottom: 6 } }, t2('期望 docRevision ', 'Expected docRevision ') + state.saveConflict.expected + t2('，当前 ', ', current ') + state.saveConflict.current),
+          h('div', { style: { display: 'flex', gap: 8 } },
+            h('button', { type: 'button', 'data-geolibre-action': 'save-overwrite', onClick: function () { if (actions.current.overwriteAfterConflict) actions.current.overwriteAfterConflict() }, style: actionBtn }, t2('用最新版本覆盖保存', 'Overwrite with latest')),
+            h('button', { type: 'button', 'data-geolibre-action': 'save-cancel', onClick: function () { if (actions.current.cancelSaveConflict) actions.current.cancelSaveConflict() }, style: actionBtn }, t2('取消', 'Cancel')))) : null,
         state.auditOpen ? h('div', { role: 'region', 'aria-label': t2('操作记录', 'Activity'), 'data-geolibre-audit': 'm1', style: panelStyle },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
             h('strong', null, t2('操作记录（当前会话，最近 100 条，仅内存）', 'Activity (this session, last 100, memory only)')),

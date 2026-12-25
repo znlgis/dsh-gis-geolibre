@@ -148,3 +148,11 @@
 - 重开工作台后诊断：`themeSource=system`、`bodyDark=false`、`themeSnapshotScheme=light`、`clientTheme=light`、`iframeSrc=…&theme=light`（此时 DSH 偏好为跟随系统-浅色）。用户已确认切换时 GeoLibre 会跟随，本轮以此为准记录为通过；我自己的自动化观察只看到跟随系统浅色的静态快照，未能独立复现切换瞬间。
 - 待提交：轮询兜底 + 新增诊断字段 + 本轮记录。
 - 用户再次澄清：“地图的底色一直是深色是正常的”——地图画布底色恒暗是 GeoLibre 的底图设计，不是 UI 主题没跟随。此前我把深色地图画布当成“GeoLibre 仍是深色”的判断作废。当前快照（DSH themeSource=system、light）下 clientTheme=light、iframeSrc 含 theme=light；主题跟随按用户确认记为通过。
+
+## 第十五轮（SQL 方言扩展、timeoutMs 真实取消、保存冲突 UI、键盘可达性）
+
+- **SQL 方言扩展（sql.js 重写）**：新增表达式解析/求值（算术 + - * / %、括号、负号、比较、AND/OR/NOT、IS [NOT] NULL、[NOT] LIKE、[NOT] IN、[NOT] BETWEEN、标量函数 LOWER/UPPER/LENGTH/ROUND/ABS/COALESCE）；§GROUP BY§（多列）、§HAVING§、§DISTINCT§、§ORDER BY§ 表达式或输出别名；§INNER JOIN / LEFT JOIN ... ON§（同一项目内按图层 id 或名称引用，跨层用 §alias.col§ 限定）；§COUNT/SUM/AVG/MIN/MAX§（支持 §COUNT(DISTINCT x)§）。§geolibre_query mode=sql§ 现在把所有项目图层（内联或必要时 getLayerFeatures）作为表传入，返回 §tables§ 列表。单元测试（Node，6 条合成要素 + 3 条 countries 表）验证：表达式投影、GROUP BY + 聚合、HAVING、INNER/LEFT JOIN、DISTINCT、标量函数、分页、空结果聚合（COUNT=0）、未知列/表拒绝、写操作与多语句拒绝。应用内实测（cities 2 条）：§SELECT name, pop * 2 AS dbl ... ORDER BY pop DESC§ → B/180, A/20；§COUNT(*)=2, SUM=100, AVG=50§；自连接 §cities a JOIN cities b ON a.pop = b.pop§ → A/A, B/B。限制：无子查询、无 UNION、无窗口函数、无 RIGHT/FULL JOIN；JOIN 用嵌套循环（行对上限 2,000,000）。
+- **timeoutMs（真实 AbortSignal 取消）**：§geolibre_render§ 新增 §timeoutMs§（1–300000）。到期时通过 §AbortController§ 中止 §callClient§ 的 pending 请求与 §sleep§ 等待，返回 §E_TIMEOUT§（§aborted:true§）。修了一个 bug：就绪 ping 的 catch 把 abort 误当 §E_NOT_READY§；现在取消会向上传播。实测 §timeoutMs:150§ → §E_TIMEOUT§ "timed out after 150 ms..."；随后正常调用仍成功。§exec.signal§ 同样走这条组合信号。
+- **保存冲突 UI（已实测）**：新增 §GET /geolibre-m1/revision§（按 sessionId 返回 docRevision/savedRevision/viewHash/dirty）。顶栏“保存”改为两步：先取 revision → 显示“将在 docRevision N 基础上保存。确认保存？[确认保存][取消]” → 确认时 POST §/geolibre-m1/save§ 带 §expectedDocRevision§。若为 409 §E_REVISION_CONFLICT§，显示 §alertdialog§ “保存冲突”（期望/当前 revision + 消息）与 [用最新版本覆盖保存] [取消]；覆盖保存用 409 返回的当前 docRevision 重试。
+  - 实测：打开 sample 副本 → 点保存（确认条 docRevision 1）→ 在确认条打开时 import 一图层（doc 变 2）→ 点确认保存 → 409 冲突对话框“期望 docRevision 1，当前 2” → 点“用最新版本覆盖保存” → doc=2/saved=2/dirty=false，磁盘文件 2 层。
+- **键盘可达性（仍只有部分）**：本轮再次尝试用 Tab 遍历（30 次 / 180s 上限，读无障碍树每步都很慢），但树里 §focused§ 命中多为聊天记录文本（不是真实焦点控件），没有得到可靠的完整焦点顺序；Tab 进入 iframe「项目名称」Edit（上一轮）与 Escape 关外壳面板（第十轮）仍有效。**完整 Tab 顺序、焦点陷阱、读屏专项仍未完成**——工具的无障碍树读取成本太高，且 after 多次读取 focal 信息丢失。不建议宣称键盘专项通过。

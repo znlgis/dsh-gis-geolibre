@@ -1,7 +1,14 @@
-// Restricted, read-only SQL subset over one GeoJSON layer's properties.
-// No eval, no writes, no JOIN/GROUP BY/subqueries. Paging via LIMIT (max 50) + OFFSET.
+// Restricted, read-only SQL subset over GeoJSON layer properties.
+// Supports: SELECT list with expressions, FROM one table, INNER/LEFT JOIN ... ON,
+// WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET, DISTINCT, aggregates
+// COUNT/SUM/AVG/MIN/MAX and scalar functions LOWER/UPPER/LENGTH/ROUND/ABS/COALESCE.
+// No eval, no writes, no subqueries.
 
 function sqlError(code, message) { return Object.assign(new Error(message), { code }) }
+
+const SQL_AGG = new Set(['COUNT', 'SUM', 'AVG', 'MIN', 'MAX'])
+const SQL_SCALAR = new Set(['LOWER', 'UPPER', 'LENGTH', 'ROUND', 'ABS', 'COALESCE'])
+const SQL_KEYWORDS = new Set(['SELECT', 'DISTINCT', 'FROM', 'WHERE', 'GROUP', 'BY', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET', 'ASC', 'DESC', 'AND', 'OR', 'NOT', 'IS', 'NULL', 'LIKE', 'IN', 'BETWEEN', 'AS', 'JOIN', 'INNER', 'LEFT', 'OUTER', 'ON', 'TRUE', 'FALSE'])
 
 export function sqlTokenize(text) {
   const tokens = []
@@ -25,19 +32,16 @@ export function sqlTokenize(text) {
       tokens.push({ t: 'id', v: text.slice(i + 1, end) }); i = end + 1; continue
     }
     const rest = text.slice(i)
-    let m = rest.match(/^-?\d+(?:\.\d+)?(?![\w])/)
+    let m = rest.match(/^\d+(?:\.\d+)?(?![\w])/)
     if (m) { tokens.push({ t: 'num', v: Number(m[0]) }); i += m[0].length; continue }
     m = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/)
     if (m) { tokens.push({ t: 'id', v: m[0] }); i += m[0].length; continue }
-    m = rest.match(/^(<=|>=|<>|!=|=|<|>|\(|\)|,|\*)/)
-    if (m) { tokens.push({ t: 'punct', v: m[0] }); i += m[0].length; continue }
+    m = rest.match(/^(<=|>=|<>|!=|[-+*/%<>=(),.])/)
+    if (m) { tokens.push({ t: 'op', v: m[0] }); i += m[0].length; continue }
     throw sqlError('E_VALIDATION', 'Unexpected SQL token at position ' + i + ': ' + JSON.stringify(rest.slice(0, 20)))
   }
   return tokens
 }
-
-const SQL_AGG = new Set(['COUNT', 'SUM', 'AVG', 'MIN', 'MAX'])
-const SQL_KEYWORDS = new Set(['AND', 'OR', 'NOT', 'IS', 'NULL', 'LIKE', 'IN', 'BETWEEN', 'AS', 'FROM', 'WHERE', 'ORDER', 'BY', 'LIMIT', 'OFFSET', 'ASC', 'DESC', 'TRUE', 'FALSE', 'ESCAPE'])
 
 function sqlLikeToRegex(pattern) {
   let out = ''
@@ -60,200 +64,391 @@ function sqlCompare(a, b) {
   const sa = String(a), sb = String(b)
   return sa < sb ? -1 : sa > sb ? 1 : 0
 }
-function sqlReadLiterals(toks, i) {
-  if (!toks[i] || toks[i].v !== '(') throw sqlError('E_VALIDATION', 'Expected ( after IN.')
-  i += 1
-  const vals = []
-  while (i < toks.length) {
-    const t = toks[i]
-    if (t.v === ')') { i += 1; return [vals, i] }
-    if (t.t === 'num' || t.t === 'str') vals.push(t.v)
-    else if (t.t === 'id' && /^(TRUE|FALSE|NULL)$/i.test(t.v)) vals.push(t.v.toUpperCase() === 'NULL' ? null : t.v.toUpperCase() === 'TRUE')
-    else throw sqlError('E_UNSUPPORTED', 'IN list only supports literal values.')
-    i += 1
-    if (toks[i] && toks[i].v === ',') i += 1
-    else if (toks[i] && toks[i].v !== ')') throw sqlError('E_VALIDATION', 'Expected , or ) in IN list.')
-  }
-  throw sqlError('E_VALIDATION', 'Unterminated IN list.')
-}
-function sqlParseWhere(toks) {
-  let i = 0
-  const isKw = (t, w) => t && t.t === 'id' && String(t.v).toUpperCase() === w
-  const peek = () => toks[i]
-  const next = () => toks[i++]
-  function primary() {
-    if (peek() && peek().v === '(') { i += 1; const e = orExpr(); if (!peek() || peek().v !== ')') throw sqlError('E_VALIDATION', 'Missing ) in WHERE.'); i += 1; return e }
-    const col = next()
-    if (!col || col.t !== 'id' || SQL_KEYWORDS.has(String(col.v).toUpperCase())) throw sqlError('E_VALIDATION', 'WHERE condition must start with a column name.')
-    if (isKw(peek(), 'IS')) {
-      i += 1; let neg = false
-      if (isKw(peek(), 'NOT')) { neg = true; i += 1 }
-      if (!isKw(next(), 'NULL')) throw sqlError('E_VALIDATION', 'Only IS [NOT] NULL is supported.')
-      return f => { const v = f[col.v]; const isn = v === null || v === undefined; return neg ? !isn : isn }
-    }
+function sqlTruthy(v) { return !(v === null || v === undefined || v === false || v === 0 || v === '') }
+function sqlNum(v) { if (typeof v === 'number') return v; if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) ? n : null }
+
+class SqlParser {
+  constructor(toks) { this.toks = toks; this.i = 0 }
+  peek(n) { return this.toks[this.i + (n || 0)] }
+  next() { return this.toks[this.i++] }
+  isKw(w, n) { const t = this.peek(n || 0); return !!t && t.t === 'id' && String(t.v).toUpperCase() === w }
+  acceptKw(w) { if (this.isKw(w)) { this.i += 1; return true } return false }
+  expectKw(w) { if (!this.acceptKw(w)) throw sqlError('E_VALIDATION', 'Expected ' + w + ' near ' + (this.peek() ? String(this.peek().v) : 'end of SQL')) }
+  isOp(v, n) { const t = this.peek(n || 0); return !!t && t.t === 'op' && t.v === v }
+  acceptOp(v) { if (this.isOp(v)) { this.i += 1; return true } return false }
+  expectOp(v) { if (!this.acceptOp(v)) throw sqlError('E_VALIDATION', 'Expected ' + v + ' near ' + (this.peek() ? String(this.peek().v) : 'end of SQL')) }
+  expectId() { const t = this.next(); if (!t || t.t !== 'id') throw sqlError('E_VALIDATION', 'Expected an identifier near ' + (t ? String(t.v) : 'end of SQL')); return String(t.v) }
+  atEnd() { return this.i >= this.toks.length }
+
+  parseExpr() { return this.parseOr() }
+  parseOr() { let l = this.parseAnd(); while (this.acceptKw('OR')) l = { k: 'logic', op: 'OR', l, r: this.parseAnd() }; return l }
+  parseAnd() { let l = this.parseNot(); while (this.acceptKw('AND')) l = { k: 'logic', op: 'AND', l, r: this.parseNot() }; return l }
+  parseNot() { if (this.acceptKw('NOT')) return { k: 'not', e: this.parseNot() }; return this.parseCmp() }
+  parseCmp() {
+    const l = this.parseAdd()
+    if (this.acceptKw('IS')) { const neg = this.acceptKw('NOT'); this.expectKw('NULL'); return { k: 'isnull', e: l, neg } }
     let neg = false
-    if (isKw(peek(), 'NOT')) { neg = true; i += 1 }
-    if (isKw(peek(), 'LIKE')) {
-      i += 1; const p = next()
-      if (!p || p.t !== 'str') throw sqlError('E_VALIDATION', 'LIKE needs a string pattern.')
-      const re = sqlLikeToRegex(p.v)
-      return f => { const v = f[col.v]; if (v === null || v === undefined) return false; const hit = re.test(String(v)); return neg ? !hit : hit }
+    if (this.isKw('NOT') && (this.isKw('LIKE', 1) || this.isKw('IN', 1) || this.isKw('BETWEEN', 1))) { this.i += 1; neg = true }
+    if (this.acceptKw('LIKE')) return { k: 'like', e: l, pattern: this.parseAdd(), neg }
+    if (this.acceptKw('IN')) {
+      this.expectOp('('); const vals = []
+      if (!this.isOp(')')) { do { vals.push(this.parseExpr()) } while (this.acceptOp(',')) }
+      this.expectOp(')'); return { k: 'in', e: l, vals, neg }
     }
-    if (isKw(peek(), 'IN')) {
-      i += 1; const [vals, ni] = sqlReadLiterals(toks, i); i = ni
-      return f => { const v = f[col.v]; if (v === null || v === undefined) return false; const hit = vals.some(x => sqlEq(v, x)); return neg ? !hit : hit }
-    }
-    if (isKw(peek(), 'BETWEEN')) {
-      i += 1; const a = next(), b = next()
-      if (!a || !b || (a.t !== 'num' && a.t !== 'str') || (b.t !== 'num' && b.t !== 'str')) throw sqlError('E_VALIDATION', 'BETWEEN needs two literal bounds.')
-      if (!isKw(next(), 'AND')) throw sqlError('E_VALIDATION', 'BETWEEN needs AND.')
-      return f => { const v = f[col.v]; if (v === null || v === undefined) return false; const l = sqlCompare(v, a.v), r = sqlCompare(v, b.v); const hit = l !== null && r !== null && l >= 0 && r <= 0; return neg ? !hit : hit }
-    }
-    const op = next()
-    if (!op || !['=', '!=', '<>', '<', '>', '<=', '>='].includes(op.v)) throw sqlError('E_VALIDATION', 'Unsupported WHERE operator after ' + col.v + '.')
-    const lit = next()
-    if (!lit) throw sqlError('E_VALIDATION', 'Missing literal after operator.')
-    let val
-    if (lit.t === 'num' || lit.t === 'str') val = lit.v
-    else if (lit.t === 'id' && /^(TRUE|FALSE|NULL)$/i.test(lit.v)) val = lit.v.toUpperCase() === 'NULL' ? null : lit.v.toUpperCase() === 'TRUE'
-    else throw sqlError('E_UNSUPPORTED', 'WHERE right-hand side must be a literal (no column comparisons).')
-    return f => {
-      const v = f[col.v]
-      if (v === null || v === undefined || val === null) return false
-      if (op.v === '=') return sqlEq(v, val)
-      if (op.v === '!=' || op.v === '<>') return !sqlEq(v, val)
-      const c = sqlCompare(v, val)
-      if (c === null) return false
-      return op.v === '<' ? c < 0 : op.v === '>' ? c > 0 : op.v === '<=' ? c <= 0 : c >= 0
-    }
+    if (this.acceptKw('BETWEEN')) { const a = this.parseAdd(); this.expectKw('AND'); const b = this.parseAdd(); return { k: 'between', e: l, a, b, neg } }
+    const ops = ['=', '!=', '<>', '<', '>', '<=', '>=']
+    if (this.peek() && this.peek().t === 'op' && ops.includes(this.peek().v)) { const op = this.next().v; return { k: 'cmp', op, l, r: this.parseAdd() } }
+    return l
   }
-  function notExpr() { if (isKw(peek(), 'NOT')) { i += 1; const e = notExpr(); return f => !e(f) } return primary() }
-  function andExpr() { let left = notExpr(); while (isKw(peek(), 'AND')) { i += 1; const right = notExpr(); const l = left; left = f => l(f) && right(f) } return left }
-  function orExpr() { let left = andExpr(); while (isKw(peek(), 'OR')) { i += 1; const right = andExpr(); const l = left; left = f => l(f) || right(f) } return left }
-  const fn = orExpr()
-  if (i < toks.length) throw sqlError('E_UNSUPPORTED', 'Unsupported token in WHERE: ' + String(peek().v))
-  return fn
-}
-function sqlSplitTop(toks, sep) {
-  const out = []; let cur = []; let depth = 0
-  for (const t of toks) {
-    if (t.v === '(') depth += 1
-    if (t.v === ')') depth -= 1
-    if (t.v === sep && depth === 0) { out.push(cur); cur = [] } else cur.push(t)
+  parseAdd() { let l = this.parseMul(); for (;;) { if (this.acceptOp('+')) l = { k: 'arith', op: '+', l, r: this.parseMul() }; else if (this.acceptOp('-')) l = { k: 'arith', op: '-', l, r: this.parseMul() }; else break } return l }
+  parseMul() { let l = this.parseUnary(); for (;;) { if (this.acceptOp('*')) l = { k: 'arith', op: '*', l, r: this.parseUnary() }; else if (this.acceptOp('/')) l = { k: 'arith', op: '/', l, r: this.parseUnary() }; else if (this.acceptOp('%')) l = { k: 'arith', op: '%', l, r: this.parseUnary() }; else break } return l }
+  parseUnary() { if (this.acceptOp('-')) return { k: 'neg', e: this.parseUnary() }; if (this.acceptOp('+')) return this.parseUnary(); return this.parsePrimary() }
+  parsePrimary() {
+    const t = this.peek()
+    if (!t) throw sqlError('E_VALIDATION', 'Unexpected end of SQL expression.')
+    if (t.v === '(') { this.i += 1; const e = this.parseExpr(); this.expectOp(')'); return e }
+    if (t.t === 'num') { this.i += 1; return { k: 'lit', v: t.v } }
+    if (t.t === 'str') { this.i += 1; return { k: 'lit', v: t.v } }
+    if (t.t === 'id') {
+      const up = String(t.v).toUpperCase()
+      if (up === 'NULL') { this.i += 1; return { k: 'lit', v: null } }
+      if (up === 'TRUE' || up === 'FALSE') { this.i += 1; return { k: 'lit', v: up === 'TRUE' } }
+      if (this.isOp('(', 1)) {
+        this.i += 2
+        const fn = up
+        if (!SQL_AGG.has(fn) && !SQL_SCALAR.has(fn)) throw sqlError('E_UNSUPPORTED', 'Unsupported function ' + fn + ' (aggregates: COUNT/SUM/AVG/MIN/MAX; scalar: LOWER/UPPER/LENGTH/ROUND/ABS/COALESCE).')
+        const distinct = this.acceptKw('DISTINCT')
+        let star = false; const args = []
+        if (this.isOp('*')) { this.i += 1; star = true }
+        else if (!this.isOp(')')) { do { args.push(this.parseExpr()) } while (this.acceptOp(',')) }
+        this.expectOp(')')
+        if (SQL_AGG.has(fn)) {
+          if (star && fn !== 'COUNT') throw sqlError('E_UNSUPPORTED', 'Only COUNT(*) accepts *.')
+          if (!star && args.length !== 1) throw sqlError('E_VALIDATION', fn + ' takes exactly one argument.')
+        } else if (star || args.length === 0) throw sqlError('E_VALIDATION', fn + ' needs arguments.')
+        return { k: 'call', fn, args, distinct, star }
+      }
+      this.i += 1
+      if (this.acceptOp('.')) return { k: 'col', table: String(t.v), name: this.expectId() }
+      return { k: 'col', name: String(t.v) }
+    }
+    throw sqlError('E_VALIDATION', 'Unexpected token ' + String(t.v) + ' in expression.')
   }
-  if (cur.length) out.push(cur)
-  return out
 }
 
-export function runReadOnlySql(features, sql, limitArg, offsetArg) {
-  if (typeof sql !== 'string' || !sql.trim()) throw sqlError('E_VALIDATION', 'mode=sql needs a sql string (SELECT ... FROM layer ...).')
-  if (sql.length > 4000) throw sqlError('E_VALIDATION', 'SQL text is limited to 4000 characters.')
-  const toks = sqlTokenize(sql)
-  if (!toks.length || String(toks[0].v).toUpperCase() !== 'SELECT') throw sqlError('E_UNSUPPORTED', 'Only read-only SELECT statements are allowed.')
-  const fromIdx = toks.findIndex((t, k) => t.t === 'id' && String(t.v).toUpperCase() === 'FROM' && k > 0)
-  if (fromIdx < 1) throw sqlError('E_VALIDATION', 'SELECT needs a FROM clause.')
-  const listToks = toks.slice(1, fromIdx)
-  const table = toks[fromIdx + 1]
-  if (!table || table.t !== 'id') throw sqlError('E_VALIDATION', 'FROM needs a layer name/id.')
-  let i = fromIdx + 2
-  if (toks[i] && toks[i].t === 'id' && !SQL_KEYWORDS.has(String(toks[i].v).toUpperCase())) i += 1
-  let whereFn = null, orderBy = [], limitParsed = null, offsetParsed = 0
-  while (i < toks.length) {
-    const t = toks[i]; const kw = String(t.v).toUpperCase()
-    if (kw === 'WHERE') {
-      i += 1; const start = i
-      while (i < toks.length && !(toks[i].t === 'id' && ['ORDER', 'LIMIT', 'OFFSET', 'GROUP', 'HAVING', 'UNION', 'JOIN'].includes(String(toks[i].v).toUpperCase()))) i += 1
-      whereFn = sqlParseWhere(toks.slice(start, i)); continue
+function exprName(node, idx) {
+  if (!node) return 'column'
+  if (node.k === 'col') return node.table ? node.table + '.' + node.name : node.name
+  if (node.k === 'call') return node.fn.toLowerCase()
+  return 'column_' + (idx + 1)
+}
+
+function collectCols(node, out) {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) { for (const x of node) collectCols(x, out); return }
+  if (node.k === 'col') { out.push(node); return }
+  for (const k of Object.keys(node)) { if (k === 'k' || k === 'v' || k === 'op' || k === 'fn' || k === 'name' || k === 'table') continue; const v = node[k]; if (v && typeof v === 'object') collectCols(v, out) }
+}
+function hasAgg(node) {
+  if (!node || typeof node !== 'object') return false
+  if (Array.isArray(node)) return node.some(hasAgg)
+  if (node.k === 'call' && SQL_AGG.has(node.fn)) return true
+  for (const k of Object.keys(node)) { if (k === 'k') continue; if (hasAgg(node[k])) return true }
+  return false
+}
+
+function evalExpr(node, row, groupRows) {
+  switch (node.k) {
+    case 'lit': return node.v
+    case 'col': {
+      let key = node.table ? node.table + '.' + node.name : node.name
+      if (Object.prototype.hasOwnProperty.call(row, key)) return row[key]
+      const lk = key.toLowerCase()
+      for (const k of Object.keys(row)) if (k.toLowerCase() === lk) return row[k]
+      if (node.table) { const any = Object.keys(row).some(k => k.toLowerCase() === lk); if (!any) return null }
+      return null
     }
-    if (kw === 'ORDER') {
-      if (!toks[i + 1] || String(toks[i + 1].v).toUpperCase() !== 'BY') throw sqlError('E_VALIDATION', 'Expected ORDER BY.')
-      i += 2
-      while (i < toks.length && !(toks[i].t === 'id' && ['LIMIT', 'OFFSET'].includes(String(toks[i].v).toUpperCase()))) {
-        const c = toks[i]
-        if (!c || c.t !== 'id') throw sqlError('E_UNSUPPORTED', 'ORDER BY supports plain column names with optional ASC/DESC.')
-        i += 1; let dir = 'ASC'
-        if (toks[i] && toks[i].t === 'id' && ['ASC', 'DESC'].includes(String(toks[i].v).toUpperCase())) { dir = String(toks[i].v).toUpperCase(); i += 1 }
-        orderBy.push([c.v, dir])
-        if (toks[i] && toks[i].v === ',') i += 1
+    case 'neg': { const v = sqlNum(evalExpr(node.e, row, groupRows)); return v === null ? null : -v }
+    case 'arith': {
+      const a = sqlNum(evalExpr(node.l, row, groupRows)), b = sqlNum(evalExpr(node.r, row, groupRows))
+      if (a === null || b === null) return null
+      if (node.op === '+') return a + b
+      if (node.op === '-') return a - b
+      if (node.op === '*') return a * b
+      if (node.op === '/') return b === 0 ? null : a / b
+      return b === 0 ? null : a % b
+    }
+    case 'cmp': {
+      const a = evalExpr(node.l, row, groupRows), b = evalExpr(node.r, row, groupRows)
+      if (a === null || a === undefined || b === null || b === undefined) return null
+      if (node.op === '=') return sqlEq(a, b)
+      if (node.op === '!=' || node.op === '<>') return !sqlEq(a, b)
+      const c = sqlCompare(a, b); if (c === null) return null
+      return node.op === '<' ? c < 0 : node.op === '>' ? c > 0 : node.op === '<=' ? c <= 0 : c >= 0
+    }
+    case 'logic': {
+      const a = sqlTruthy(evalExpr(node.l, row, groupRows))
+      if (node.op === 'AND') return a ? sqlTruthy(evalExpr(node.r, row, groupRows)) : false
+      return a ? true : sqlTruthy(evalExpr(node.r, row, groupRows))
+    }
+    case 'not': return !sqlTruthy(evalExpr(node.e, row, groupRows))
+    case 'isnull': { const v = evalExpr(node.e, row, groupRows); const isn = v === null || v === undefined; return node.neg ? !isn : isn }
+    case 'like': {
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
+      const p = evalExpr(node.pattern, row, groupRows); if (p === null || p === undefined) return false
+      const hit = sqlLikeToRegex(String(p)).test(String(v)); return node.neg ? !hit : hit
+    }
+    case 'in': {
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
+      let hit = false
+      for (const x of node.vals) { const vv = evalExpr(x, row, groupRows); if (sqlEq(v, vv)) { hit = true; break } }
+      return node.neg ? !hit : hit
+    }
+    case 'between': {
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
+      const a = evalExpr(node.a, row, groupRows), b = evalExpr(node.b, row, groupRows)
+      const l = sqlCompare(v, a), r = sqlCompare(v, b)
+      const hit = l !== null && r !== null && l >= 0 && r <= 0
+      return node.neg ? !hit : hit
+    }
+    case 'call': {
+      if (SQL_AGG.has(node.fn)) {
+        if (!groupRows) throw sqlError('E_VALIDATION', 'Aggregate ' + node.fn + ' needs a grouped query.')
+        return evalAgg(node, groupRows)
       }
-      continue
+      const args = node.args.map(a => evalExpr(a, row, groupRows))
+      if (node.fn === 'LOWER') return args[0] === null || args[0] === undefined ? null : String(args[0]).toLowerCase()
+      if (node.fn === 'UPPER') return args[0] === null || args[0] === undefined ? null : String(args[0]).toUpperCase()
+      if (node.fn === 'LENGTH') return args[0] === null || args[0] === undefined ? null : String(args[0]).length
+      if (node.fn === 'ROUND') { const n = sqlNum(args[0]); if (n === null) return null; const d = args[1] === undefined ? 0 : sqlNum(args[1]); return d === null ? null : Number(n.toFixed(Math.max(0, Math.min(6, Math.trunc(d))))) }
+      if (node.fn === 'ABS') { const n = sqlNum(args[0]); return n === null ? null : Math.abs(n) }
+      if (node.fn === 'COALESCE') { for (const a of args) if (a !== null && a !== undefined) return a; return null }
+      throw sqlError('E_UNSUPPORTED', 'Unsupported function ' + node.fn)
     }
-    if (kw === 'LIMIT') { const n = toks[i + 1]; if (!n || n.t !== 'num') throw sqlError('E_VALIDATION', 'LIMIT needs an integer.'); limitParsed = Math.trunc(n.v); i += 2; continue }
-    if (kw === 'OFFSET') { const n = toks[i + 1]; if (!n || n.t !== 'num') throw sqlError('E_VALIDATION', 'OFFSET needs an integer.'); offsetParsed = Math.max(0, Math.trunc(n.v)); i += 2; continue }
-    throw sqlError('E_UNSUPPORTED', 'Unsupported SQL clause near: ' + String(t.v) + ' (supported: SELECT, FROM, WHERE, ORDER BY, LIMIT, OFFSET; single layer; no JOIN/GROUP BY/subqueries).')
+    default: throw sqlError('E_UNSUPPORTED', 'Unsupported expression node ' + node.k)
   }
-  const maxLimit = 50
-  const limitWanted = limitParsed === null ? (limitArg ?? 20) : limitParsed
-  const limit = Math.max(1, Math.min(maxLimit, Math.trunc(limitWanted)))
-  const offset = Math.max(0, Math.min(1000000, Math.trunc(offsetArg ?? offsetParsed)))
-  const items = sqlSplitTop(listToks, ',')
-  const cols = new Set()
-  for (const f of features) { const p = f && f.properties && typeof f.properties === 'object' ? f.properties : {}; for (const k of Object.keys(p)) cols.add(k) }
-  const allCols = [...cols].slice(0, 80)
-  const projections = []
-  let aggregate = null, star = false
-  for (const raw of items) {
-    const it = raw.filter(t => !(t.t === 'id' && String(t.v).toUpperCase() === 'DISTINCT'))
-    if (!it.length) throw sqlError('E_VALIDATION', 'Empty SELECT item.')
-    if (it.length === 1 && it[0].v === '*') { star = true; continue }
-    if (it.length >= 2 && it[0].t === 'id' && it[1].v === '(') {
-      const fn = String(it[0].v).toUpperCase()
-      if (!SQL_AGG.has(fn)) throw sqlError('E_UNSUPPORTED', 'Unsupported function ' + fn + ' (allowed: COUNT, SUM, AVG, MIN, MAX).')
-      const close = it.findIndex(t => t.v === ')')
-      if (close < 0) throw sqlError('E_VALIDATION', 'Unclosed aggregate call.')
-      const inner = it.slice(2, close)
-      if (inner.length !== 1 || (inner[0].v !== '*' && inner[0].t !== 'id')) throw sqlError('E_UNSUPPORTED', 'Aggregate argument must be a column or *.')
-      let alias = fn.toLowerCase()
-      const tail = it.slice(close + 1)
-      if (tail.length > 2) throw sqlError('E_UNSUPPORTED', 'Unexpected tokens after aggregate expression.')
-      if (tail[0] && String(tail[0].v).toUpperCase() === 'AS' && tail[1]) alias = String(tail[1].v)
-      else if (tail[0] && tail[0].t === 'id') alias = String(tail[0].v)
-      const arg = inner[0].v === '*' ? '*' : inner[0].v
-      if (arg !== '*' && !cols.has(arg)) throw sqlError('E_VALIDATION', 'Unknown column ' + arg + '. Available: ' + allCols.join(', '))
-      if (aggregate) throw sqlError('E_UNSUPPORTED', 'Only one aggregate per SELECT (no GROUP BY or mixed aggregates).')
-      aggregate = { fn, arg, alias }; continue
+}
+
+function evalAgg(node, rows) {
+  const fn = node.fn
+  const vals = node.star ? null : rows.map(r => evalExpr(node.args[0], r, null))
+  if (fn === 'COUNT') {
+    if (node.star) return rows.length
+    const present = vals.filter(v => v !== null && v !== undefined)
+    if (node.distinct) { const s = new Set(present.map(v => (typeof v === 'object' ? JSON.stringify(v) : typeof v + ':' + String(v)))); return s.size }
+    return present.length
+  }
+  let arr = vals.filter(v => v !== null && v !== undefined)
+  if (node.distinct) { const seen = new Set(); arr = arr.filter(v => { const k = JSON.stringify(v); if (seen.has(k)) return false; seen.add(k); return true }) }
+  if (fn === 'SUM' || fn === 'AVG') {
+    const ns = arr.map(sqlNum).filter(n => n !== null)
+    if (!ns.length) return null
+    const total = ns.reduce((a, b) => a + b, 0)
+    return fn === 'AVG' ? Number((total / ns.length).toFixed(6)) : Number(total.toFixed(6))
+  }
+  if (fn === 'MIN') return arr.length ? arr.reduce((a, b) => (sqlCompare(a, b) <= 0 ? a : b)) : null
+  if (fn === 'MAX') return arr.length ? arr.reduce((a, b) => (sqlCompare(a, b) >= 0 ? a : b)) : null
+  throw sqlError('E_UNSUPPORTED', 'Unsupported aggregate ' + fn)
+}
+
+function validateRefs(nodes, schemaCols, qualified, aliases) {
+  const refs = []
+  for (const n of nodes) collectCols(n, refs)
+  for (const ref of refs) {
+    if (ref.table) {
+      const q = (ref.table + '.' + ref.name).toLowerCase()
+      if (!qualified.has(q)) throw sqlError('E_VALIDATION', 'Unknown column ' + ref.table + '.' + ref.name + '.')
+    } else {
+      const nm = String(ref.name).toLowerCase()
+      if (!schemaCols.has(nm) && !aliases.has(nm)) throw sqlError('E_VALIDATION', 'Unknown column ' + ref.name + '. Available: ' + [...schemaCols].join(', '))
     }
-    if (it[0].t !== 'id' || SQL_KEYWORDS.has(String(it[0].v).toUpperCase())) throw sqlError('E_UNSUPPORTED', 'SELECT list supports plain column names, * or a single aggregate.')
-    const name = String(it[0].v)
-    if (!cols.has(name)) throw sqlError('E_VALIDATION', 'Unknown column ' + name + '. Available: ' + allCols.join(', '))
-    let alias = name
-    if (it[1] && String(it[1].v).toUpperCase() === 'AS' && it[2]) alias = String(it[2].v)
-    else if (it[1] && it[1].t === 'id' && !SQL_KEYWORDS.has(String(it[1].v).toUpperCase())) alias = String(it[1].v)
-    if (it.length > 3) throw sqlError('E_UNSUPPORTED', 'Unexpected tokens in SELECT item ' + name + '.')
-    projections.push([name, alias])
   }
-  if (star && aggregate) throw sqlError('E_UNSUPPORTED', 'SELECT * cannot be mixed with aggregates.')
-  if (!items.length) throw sqlError('E_VALIDATION', 'Empty SELECT list.')
-  if (star) for (const c of allCols) projections.push([c, c])
-  if (!projections.length && !aggregate) throw sqlError('E_VALIDATION', 'Empty SELECT list.')
-  const rows = features.map(f => (f && f.properties && typeof f.properties === 'object' ? f.properties : {}))
-  const matched = whereFn ? rows.filter(whereFn) : rows.slice()
-  if (aggregate) {
-    let value = null
-    if (aggregate.fn === 'COUNT') value = aggregate.arg === '*' ? matched.length : matched.filter(p => p[aggregate.arg] !== null && p[aggregate.arg] !== undefined).length
+}
+
+function tableColumns(rows) {
+  const s = new Set()
+  for (const r of rows) for (const k of Object.keys(r)) s.add(k)
+  return [...s]
+}
+
+export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
+  // Back-compat: an array means a single unnamed table of property rows.
+  if (Array.isArray(tables) && !tables.some(t => t && Array.isArray(t.rows))) tables = [{ id: 'data', name: 'data', rows: tables.map(f => (f && f.properties && typeof f.properties === 'object' ? f.properties : {})) }]
+  if (typeof sql !== 'string' || !sql.trim()) throw sqlError('E_VALIDATION', 'mode=sql needs a sql string (SELECT ... FROM layer ...).')
+  if (sql.length > 8000) throw sqlError('E_VALIDATION', 'SQL text is limited to 8000 characters.')
+  const toks = sqlTokenize(sql)
+  const p = new SqlParser(toks)
+  if (!p.isKw('SELECT')) throw sqlError('E_UNSUPPORTED', 'Only read-only SELECT statements are allowed.')
+  p.i += 1
+  const distinct = p.acceptKw('DISTINCT')
+  const rawItems = []
+  for (;;) {
+    if (p.isOp('*')) { p.i += 1; rawItems.push({ star: true }) }
+    else if (p.peek() && p.peek().t === 'id' && p.isOp('.', 1) && p.peek(2) && p.peek(2).v === '*') { const al = String(p.next().v); p.i += 2; rawItems.push({ starAlias: al }) }
     else {
-      const nums = matched.map(p => p[aggregate.arg]).filter(v => v !== null && v !== undefined && !(typeof v === 'number' && Number.isNaN(v)))
-      if (aggregate.fn === 'SUM' || aggregate.fn === 'AVG') {
-        const ns = nums.filter(v => typeof v === 'number').length ? nums.filter(v => typeof v === 'number') : nums.map(Number).filter(n => Number.isFinite(n))
-        value = ns.length ? (aggregate.fn === 'AVG' ? Number((ns.reduce((a, b) => a + b, 0) / ns.length).toFixed(6)) : Number(ns.reduce((a, b) => a + b, 0).toFixed(6))) : null
-      } else if (aggregate.fn === 'MIN') value = nums.length ? nums.reduce((a, b) => (sqlCompare(a, b) <= 0 ? a : b)) : null
-      else if (aggregate.fn === 'MAX') value = nums.length ? nums.reduce((a, b) => (sqlCompare(a, b) >= 0 ? a : b)) : null
+      const expr = p.parseExpr()
+      let alias = null
+      if (p.acceptKw('AS')) alias = p.expectId()
+      else { const t = p.peek(); if (t && t.t === 'id' && !SQL_KEYWORDS.has(String(t.v).toUpperCase())) { alias = String(t.v); p.i += 1 } }
+      rawItems.push({ expr, alias })
     }
-    const outRow = {}; outRow[aggregate.alias] = value
-    return { columns: [aggregate.alias], rows: [outRow], rowCount: 1, matchedCount: matched.length, limit, offset: 0, hasMore: false, totalFeatures: features.length, aggregate: aggregate.fn, note: 'Single aggregate over all matched rows; LIMIT/OFFSET do not apply to aggregates. ' }
+    if (p.acceptOp(',')) continue
+    break
   }
-  if (orderBy.length) for (const [c] of orderBy) if (!cols.has(c)) throw sqlError('E_VALIDATION', 'Unknown ORDER BY column ' + c + '.')
-  if (orderBy.length) matched.sort((a, b) => {
-    for (const [c, dir] of orderBy) {
-      const av = a[c], bv = b[c]
-      if ((av === null || av === undefined) && (bv === null || bv === undefined)) continue
-      if (av === null || av === undefined) return 1
-      if (bv === null || bv === undefined) return -1
-      const cc = sqlCompare(av, bv)
-      if (cc !== 0) return dir === 'DESC' ? -cc : cc
+  if (!rawItems.length) throw sqlError('E_VALIDATION', 'Empty SELECT list.')
+  p.expectKw('FROM')
+
+  function parseTableRef() {
+    const name = p.expectId()
+    let alias = name
+    const t = p.peek()
+    if (t && t.t === 'id' && !SQL_KEYWORDS.has(String(t.v).toUpperCase())) { alias = String(t.v); p.i += 1 }
+    return { name, alias }
+  }
+  const refs = [parseTableRef()]
+  const joins = []
+  while (p.isKw('JOIN') || p.isKw('INNER') || p.isKw('LEFT')) {
+    let kind = 'INNER'
+    if (p.acceptKw('LEFT')) { p.acceptKw('OUTER'); p.expectKw('JOIN'); kind = 'LEFT' }
+    else { p.acceptKw('INNER'); p.expectKw('JOIN') }
+    const tr = parseTableRef()
+    p.expectKw('ON')
+    const on = p.parseExpr()
+    joins.push({ kind, table: tr, on })
+  }
+  let where = null
+  if (p.acceptKw('WHERE')) where = p.parseExpr()
+  const groupBy = []
+  if (p.acceptKw('GROUP')) { p.expectKw('BY'); do { groupBy.push(p.parseExpr()) } while (p.acceptOp(',')) }
+  let having = null
+  if (p.acceptKw('HAVING')) having = p.parseExpr()
+  const orderBy = []
+  if (p.acceptKw('ORDER')) { p.expectKw('BY'); do { const e = p.parseExpr(); let dir = 'ASC'; if (p.acceptKw('ASC')) dir = 'ASC'; else if (p.acceptKw('DESC')) dir = 'DESC'; orderBy.push({ e, dir }) } while (p.acceptOp(',')) }
+  let limitParsed = null, offsetParsed = 0
+  if (p.acceptKw('LIMIT')) { const t = p.next(); if (!t || t.t !== 'num') throw sqlError('E_VALIDATION', 'LIMIT needs an integer.'); limitParsed = Math.trunc(t.v) }
+  if (p.acceptKw('OFFSET')) { const t = p.next(); if (!t || t.t !== 'num') throw sqlError('E_VALIDATION', 'OFFSET needs an integer.'); offsetParsed = Math.max(0, Math.trunc(t.v)) }
+  if (!p.atEnd()) throw sqlError('E_UNSUPPORTED', 'Unsupported SQL near: ' + String(p.peek().v) + ' (supported: SELECT ... FROM ... JOIN ON ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ... OFFSET ...; no subqueries)')
+
+  const limit = Math.max(1, Math.min(50, Math.trunc(limitArg ?? limitParsed ?? 20)))
+  const offset = Math.max(0, Math.min(1000000, Math.trunc(offsetArg ?? offsetParsed)))
+
+  // resolve tables by layer id or name (case-insensitive)
+  function resolveTable(name) {
+    const want = String(name).toLowerCase()
+    for (const t of tables) {
+      if ((t.id && String(t.id).toLowerCase() === want) || (t.name && String(t.name).toLowerCase() === want)) return t
     }
-    return 0
+    throw sqlError('E_VALIDATION', 'Unknown table ' + name + '. Available: ' + tables.map(t => t.id).join(', '))
+  }
+  const allRefs = [...refs, ...joins.map(j => j.table)]
+  const resolved = allRefs.map(rf => {
+    const t = resolveTable(rf.name)
+    const rawRows = Array.isArray(t.rows) ? t.rows : []
+    return { alias: rf.alias, cols: tableColumns(rawRows), rows: rawRows }
   })
-  const page = matched.slice(offset, offset + limit).map(p => { const o = {}; for (const [c, a] of projections) { const v = p[c]; o[a] = v === undefined ? null : v } return o })
-  return { columns: projections.map(x => x[1]), rows: page, rowCount: page.length, matchedCount: matched.length, limit, offset, hasMore: offset + page.length < matched.length, totalFeatures: features.length, note: 'Read-only SQL subset over one layer: SELECT list, WHERE (= != <> < > <= >= LIKE IN BETWEEN IS NULL, AND/OR/NOT, parentheses), ORDER BY, LIMIT (max 50), OFFSET; one aggregate (COUNT/SUM/AVG/MIN/MAX). No JOIN, GROUP BY, subqueries or writes. Values are returned as stored. Paging: repeat with OFFSET += LIMIT; hasMore tells whether more rows match.' }
+  const base = resolved[0]
+  function qualify(alias, props) {
+    const o = {}
+    for (const [k, v] of Object.entries(props)) { o[k] = v; o[alias + '.' + k] = v }
+    return o
+  }
+  let joined = base.rows.map(r => qualify(base.alias, r))
+  for (let ji = 0; ji < joins.length; ji++) {
+    const j = joins[ji], right = resolved[ji + 1]
+    if (joined.length * right.rows.length > 2000000) throw sqlError('E_TOO_LARGE', 'JOIN would evaluate ' + (joined.length * right.rows.length) + ' row pairs (limit 2,000,000). Add a WHERE filter or use a smaller layer.')
+    const next = []
+    for (const lr of joined) {
+      let any = false
+      for (const rr of right.rows) {
+        const merged = Object.assign({}, lr, qualify(right.alias, rr))
+        if (sqlTruthy(evalExpr(j.on, merged, null))) { next.push(merged); any = true }
+      }
+      if (!any && j.kind === 'LEFT') next.push(Object.assign({}, lr, qualify(right.alias, nullRight(right.cols))))
+    }
+    joined = next
+  }
+  const schemaCols = new Set()
+  const qualified = new Set()
+  for (const r of resolved) for (const c of r.cols) { schemaCols.add(String(c).toLowerCase()); qualified.add((r.alias + '.' + c).toLowerCase()) }
+  function nullRight(cols) { const o = {}; for (const c of cols) o[c] = null; return o }
+
+  const filtered = where ? joined.filter(r => sqlTruthy(evalExpr(where, r, null))) : joined
+
+  // expand items (star etc.)
+  const items = []
+  rawItems.forEach((it, idx) => {
+    if (it.star) { for (const r of resolved) for (const c of r.cols) items.push({ expr: { k: 'col', name: c }, alias: c }); return }
+    if (it.starAlias) {
+      const rr = resolved.find(x => x.alias.toLowerCase() === String(it.starAlias).toLowerCase())
+      if (!rr) throw sqlError('E_VALIDATION', 'Unknown table alias ' + it.starAlias)
+      for (const c of rr.cols) items.push({ expr: { k: 'col', table: rr.alias, name: c }, alias: c })
+      return
+    }
+    const alias = it.alias || exprName(it.expr, idx)
+    items.push({ expr: it.expr, alias })
+  })
+  const columns = items.map(x => x.alias)
+  const aliases = new Set(columns.map(c => String(c).toLowerCase()))
+  validateRefs([...items.map(i => i.expr), where, having, ...groupBy, ...orderBy.map(o => o.e)].filter(Boolean), schemaCols, qualified, aliases)
+
+  const aggregate = items.some(i => hasAgg(i.expr)) || groupBy.length > 0 || hasAgg(having) || orderBy.some(o => hasAgg(o.e))
+
+  function projectRow(rep, groupRows) {
+    const out = {}
+    for (let i = 0; i < items.length; i++) out[items[i].alias] = evalExpr(items[i].expr, rep, groupRows)
+    return out
+  }
+
+  let resultRows
+  if (aggregate) {
+    const groups = new Map()
+    if (groupBy.length) {
+      for (const r of filtered) {
+        const key = JSON.stringify(groupBy.map(g => evalExpr(g, r, null)))
+        let g = groups.get(key)
+        if (!g) { g = { first: r, rows: [], key }; groups.set(key, g) }
+        g.rows.push(r)
+      }
+    } else {
+      groups.set('__all__', { first: filtered[0] || {}, rows: filtered, key: '' })
+    }
+    const outs = []
+    for (const g of groups.values()) {
+      if (having && !sqlTruthy(evalExpr(having, g.first, g.rows))) continue
+      outs.push({ out: projectRow(g.first, g.rows), rows: g.rows, first: g.first })
+    }
+    for (const o of outs) o.order = orderBy.map(od => (od.e.k === 'col' && !od.e.table && aliases.has(String(od.e.name).toLowerCase()) && !Object.prototype.hasOwnProperty.call(o.out, od.e.name) ? o.out[columns.find(c => c.toLowerCase() === String(od.e.name).toLowerCase())] : evalExpr(od.e, o.first, o.rows)))
+    outs.sort((a, b) => compareOrder(a.order, b.order, orderBy))
+    const deduped = distinct ? dedupe(outs) : outs
+    resultRows = deduped.map(o => o.out)
+    return finish(resultRows, filtered.length, limit, offset, { columns, aggregate: true, groupCount: groups.size, totalFeatures: tables.reduce((n, t) => n + (t.rows ? t.rows.length : 0), 0) })
+  }
+
+  const outs = filtered.map(r => ({ out: projectRow(r, null), rows: null, first: r }))
+  for (const o of outs) o.order = orderBy.map(od => (od.e.k === 'col' && !od.e.table && aliases.has(String(od.e.name).toLowerCase()) ? o.out[columns.find(c => c.toLowerCase() === String(od.e.name).toLowerCase())] : evalExpr(od.e, o.first, null)))
+  outs.sort((a, b) => compareOrder(a.order, b.order, orderBy))
+  const deduped = distinct ? dedupe(outs) : outs
+  resultRows = deduped.map(o => o.out)
+  return finish(resultRows, filtered.length, limit, offset, { columns, aggregate: false, totalFeatures: tables.reduce((n, t) => n + (t.rows ? t.rows.length : 0), 0) })
+}
+
+function dedupe(outs) {
+  const seen = new Set(), kept = []
+  for (const o of outs) { const k = JSON.stringify(o.out); if (seen.has(k)) continue; seen.add(k); kept.push(o) }
+  return kept
+}
+function compareOrder(a, b, orderBy) {
+  for (let i = 0; i < orderBy.length; i++) {
+    const av = a[i], bv = b[i]
+    if ((av === null || av === undefined) && (bv === null || bv === undefined)) continue
+    if (av === null || av === undefined) return 1
+    if (bv === null || bv === undefined) return -1
+    const c = sqlCompare(av, bv)
+    if (c !== 0) return orderBy[i].dir === 'DESC' ? -c : c
+  }
+  return 0
+}
+function finish(rows, matchedCount, limit, offset, extra) {
+  const page = rows.slice(offset, offset + limit)
+  return Object.assign({ columns: extra.columns, rows: page, rowCount: page.length, matchedCount, limit, offset, hasMore: offset + page.length < rows.length, totalFeatures: extra.totalFeatures, aggregate: extra.aggregate, ...(extra.groupCount !== undefined ? { groupCount: extra.groupCount } : {}) }, { note: 'Read-only SQL over one or more inline GeoJSON layers: SELECT expressions (arithmetic, LOWER/UPPER/LENGTH/ROUND/ABS/COALESCE), FROM table [alias], INNER/LEFT JOIN ... ON, WHERE, GROUP BY, HAVING, ORDER BY (expressions or output aliases), DISTINCT, LIMIT (max 50)/OFFSET, aggregates COUNT/SUM/AVG/MIN/MAX. No subqueries or writes. Paging: repeat with OFFSET += LIMIT; hasMore tells whether more rows match.' })
 }

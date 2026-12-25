@@ -485,6 +485,16 @@ export async function apply(ctx, config = {}) {
     } catch (err) { sendJson(res, 500, { ok: false, message: String(err?.message ?? err) }) }
   }
 
+  async function handleRevisionRoute(req, res) {
+    try {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const conn = findConnection(String(u.searchParams.get('sessionId') ?? ''))
+      if (!conn) { sendJson(res, 409, { ok: false, code: 'E_NOT_CONNECTED', message: 'No GeoLibre workbench is connected to this session.' }); return }
+      const rev = await syncRevision(conn).catch(() => null)
+      sendJson(res, 200, { ok: true, docRevision: conn.docRevision, savedRevision: conn.savedRevision, viewHash: conn.viewHash, savedViewHash: conn.savedViewHash, dirty: conn.docRevision !== conn.savedRevision || conn.viewHash !== conn.savedViewHash, ...(rev ? { stateSeq: rev.stateSeq ?? null } : {}) })
+    } catch (err) { sendJson(res, 500, { ok: false, message: String(err?.message ?? err) }) }
+  }
+
   async function handleSaveRoute(req, res) {
     try {
       const body = await readJsonBody(req, 64 * 1024)
@@ -674,13 +684,14 @@ export async function apply(ctx, config = {}) {
   const renderTool = {
     name: 'geolibre_render',
     host: 'independent',
-    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height resample the exported PNG to the requested pixel size (one dimension preserves aspect ratio); includeLegend draws a simple legend (title + visible layer names with style colors) in the bottom-right of the PNG. cancellation via the execution signal is supported.',
+    description: 'Capture a PNG of the GeoLibre map view and return it as an image attachment plus a short revision/readiness summary. target=viewport captures the current view; target=bbox temporarily fits the view to the bbox, captures, then restores the previous view. width/height resample the exported PNG to the requested pixel size (one dimension preserves aspect ratio); includeLegend draws a simple legend (title + visible layer names with style colors) in the bottom-right of the PNG. cancellation via the execution signal is supported; timeoutMs aborts an overly slow call with E_TIMEOUT.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       target: { type: 'string', enum: ['viewport', 'bbox'], description: 'viewport (default) or bbox.' },
       bbox: { type: 'array', items: { type: 'number' }, description: '[west, south, east, north]; required for target=bbox.' },
       width: { type: 'number', description: 'Optional output width in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only width is set the aspect ratio is preserved.' },
       height: { type: 'number', description: 'Optional output height in pixels (64-8000); the exported PNG is resampled in the workbench tab. If only height is set the aspect ratio is preserved.' },
       includeLegend: { type: 'boolean', description: 'Draw a simple legend box (visible layers, their style colors) into the bottom-right of the exported PNG.' },
+      timeoutMs: { type: 'number', description: 'Optional deadline in ms (1-300000). When it fires, in-flight work is aborted through AbortSignal and the tool returns E_TIMEOUT; useful for bounded calls.' },
     } },
     output: { schema: genericSchema, render: (_a, v) => {
       const blocks = [{ type: 'text', text: JSON.stringify(v) }]
@@ -690,7 +701,16 @@ export async function apply(ctx, config = {}) {
     async execute(args, exec) {
       const r = requireConn(exec); if (r.error) return r.error
       const target = args?.target ?? 'viewport'
-      const signal = exec?.signal
+      const outerSignal = exec?.signal
+      let timeoutMs = typeof args?.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? Math.max(1, Math.min(300000, Math.trunc(args.timeoutMs))) : null
+      let timeoutTimer = null, timeoutAc = null, timedOut = false
+      let signal = outerSignal
+      if (timeoutMs !== null) {
+        timeoutAc = new AbortController()
+        timeoutTimer = setTimeout(function () { timedOut = true; timeoutAc.abort() }, timeoutMs)
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') signal = AbortSignal.any(outerSignal ? [outerSignal, timeoutAc.signal] : [timeoutAc.signal])
+        else signal = timeoutAc.signal
+      }
       const sleep = (ms) => new Promise((resolve, reject) => {
         if (signal && signal.aborted) { reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })); return }
         const t = setTimeout(resolve, ms)
@@ -717,7 +737,10 @@ export async function apply(ctx, config = {}) {
             if (readiness.ready) break
             await sleep(300)
           }
-        } catch (err) { readiness = { ready: false, error: String(err?.message ?? err) } }
+        } catch (err) {
+          if (timedOut || (err && err.code === 'E_CANCELLED')) throw err
+          readiness = { ready: false, error: String(err?.message ?? err) }
+        }
         if (readiness && readiness.ready === false) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_NOT_READY', summary: 'GeoLibre is not ready to export yet (embed ping never reported ready).', readiness }
         const wantLegend = args?.includeLegend === true
         const sized = wantW !== null || wantH !== null || wantLegend
@@ -736,7 +759,12 @@ export async function apply(ctx, config = {}) {
         }
         const revision = await syncRevision(r.conn).catch(() => null)
         return { ok: true, connected: true, sessionId: r.sessionId, readiness, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.' + (wantLegend ? ' Legend overlay: ' + (exported?.legend?.drawn ? String(exported.legend.entries) + ' layer(s)' : 'not drawn (' + String(exported?.legend?.reason || 'unknown') + ')') + '.' : ''), screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...(sized ? { requested: { width: wantW, height: wantH, includeLegend: wantLegend }, resampled: wantW !== null || wantH !== null, native: { width: exported.nativeWidth ?? null, height: exported.nativeHeight ?? null }, ...(wantLegend ? { legend: exported.legend ?? null } : {}) } : {}) }
-      } catch (err) { return toolError(r.sessionId, err) }
+      } catch (err) {
+        if (timedOut) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_TIMEOUT', summary: 'geolibre_render timed out after ' + timeoutMs + ' ms and was aborted through the AbortSignal path.', timeoutMs, aborted: true }
+        return toolError(r.sessionId, err)
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+      }
     },
   }
 
@@ -889,7 +917,7 @@ export async function apply(ctx, config = {}) {
   const queryTool = {
     name: 'geolibre_query',
     host: 'independent',
-    description: 'Bounded read-only query of a layer in the connected GeoLibre workbench. mode=summary: feature count and per-field type/non-null/distinct/numeric min/max/mean; mode=schema: field names/types. mode=sql: restricted read-only SQL over ONE inline layer (SELECT cols or COUNT/SUM/AVG/MIN/MAX, WHERE, ORDER BY, LIMIT<=50, OFFSET) paginated with hasMore. No JOIN/GROUP BY/subqueries/writes.',
+    description: 'Bounded read-only query of a layer in the connected GeoLibre workbench. mode=summary: feature count and per-field type/non-null/distinct/numeric min/max/mean; mode=schema: field names/types. mode=sql: restricted read-only SQL over the project layers (SELECT expressions incl. arithmetic/LOWER/UPPER/LENGTH/ROUND/ABS/COALESCE and COUNT/SUM/AVG/MIN/MAX; FROM layer [alias]; INNER/LEFT JOIN ... ON; WHERE; GROUP BY; HAVING; ORDER BY; DISTINCT; LIMIT<=50; OFFSET) paginated with hasMore. No subqueries or writes.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       layerId: { type: 'string', description: 'Target layer id; defaults to the first layer.' },
       mode: { type: 'string', enum: ['summary', 'schema', 'sql'], description: 'summary (default), schema, or sql.' },
@@ -916,10 +944,23 @@ export async function apply(ctx, config = {}) {
         if (features.length > 50000) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_TOO_LARGE', summary: 'Layer has ' + features.length + ' features; summary above 50000 features is not supported in this subset.' }
         if (mode === 'sql') {
           try {
-            const out = runReadOnlySql(features, args?.sql, typeof args?.limit === 'number' ? args.limit : undefined, typeof args?.offset === 'number' ? args.offset : undefined)
-            return { ok: true, connected: true, sessionId: r.sessionId, mode: 'sql', layerId: layer.id, layerName: layer.name ?? null, sql: args.sql, ...out }
+            // Build a table per project layer (id and display name both resolve in FROM/JOIN).
+            const sqlText = String(args?.sql || '')
+            const low = sqlText.toLowerCase()
+            const tables = []
+            for (const l of layers) {
+              let lf = Array.isArray(l.geojson?.features) ? l.geojson.features : (Array.isArray(l.features) ? l.features : null)
+              if (!lf) {
+                const mentioned = low.includes(String(l.id).toLowerCase()) || (l.name && low.includes(String(l.name).toLowerCase()))
+                if (mentioned) lf = await callClient(r.conn, 'getLayerFeatures', { layerId: l.id }, 30000).catch(() => null)
+              }
+              if (Array.isArray(lf) && lf.length <= 50000) tables.push({ id: l.id, name: l.name ?? l.id, rows: lf.map(f => (f && f.properties && typeof f.properties === 'object' ? f.properties : {})) })
+            }
+            if (!tables.some(t => String(t.id) === String(layer.id))) tables.push({ id: layer.id, name: layer.name ?? layer.id, rows: features.map(f => (f && f.properties && typeof f.properties === 'object' ? f.properties : {})) })
+            const out = runReadOnlySql(tables, sqlText, typeof args?.limit === 'number' ? args.limit : undefined, typeof args?.offset === 'number' ? args.offset : undefined)
+            return { ok: true, connected: true, sessionId: r.sessionId, mode: 'sql', layerId: layer.id, layerName: layer.name ?? null, sql: args.sql, tables: tables.map(t => t.id), ...out }
           } catch (err) {
-            if (err && (err.code === 'E_UNSUPPORTED' || err.code === 'E_VALIDATION')) return { ok: false, connected: true, sessionId: r.sessionId, code: err.code, summary: String(err.message), allowed: 'Read-only single-layer SELECT subset. Use mode=summary/schema to inspect fields first.' }
+            if (err && (err.code === 'E_UNSUPPORTED' || err.code === 'E_VALIDATION' || err.code === 'E_TOO_LARGE')) return { ok: false, connected: true, sessionId: r.sessionId, code: err.code, summary: String(err.message), allowed: 'Read-only SELECT subset: expressions, FROM, INNER/LEFT JOIN ON, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET, aggregates. Use mode=summary/schema to inspect fields first.' }
             throw err
           }
         }
@@ -973,6 +1014,7 @@ export async function apply(ctx, config = {}) {
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/context-preview', auth: 'required', handler: handleContextPreviewRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/handoff', auth: 'required', handler: handleHandoffRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/save', auth: 'required', handler: handleSaveRoute }))
+    disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/revision', auth: 'required', handler: handleRevisionRoute }))
     disposers.push(ctx.webServer.register({ kind: 'exact', path: '/geolibre-m1/audit', auth: 'required', handler: handleAuditRoute }))
     disposers.push(ctx.tools.register(withAudit(probeTool)))
     disposers.push(ctx.tools.register(withAudit(statusTool)))
