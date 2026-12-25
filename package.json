@@ -1,0 +1,64 @@
+{
+  "name": "@dsh-gis/dsh-gis-geolibre",
+  "version": "0.0.2",
+  "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
+  "type": "module",
+  "license": "MIT",
+  "author": "znlgis",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "geolibre",
+    "gis",
+    "map",
+    "maplibre"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/znlgis/dsh-gis-geolibre.git"
+  },
+  "homepage": "https://github.com/znlgis/dsh-gis-geolibre#readme",
+  "bugs": {
+    "url": "https://github.com/znlgis/dsh-gis-geolibre/issues"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./packages/geolibre-workbench/index.js",
+    "./client": "./packages/geolibre-workbench/client.js",
+    "./locale/*.json": "./packages/geolibre-workbench/locale/*.json",
+    "./icon": "./packages/geolibre-workbench/icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "packages/geolibre-workbench/index.js",
+    "packages/geolibre-workbench/client.js",
+    "packages/geolibre-workbench/sql.js",
+    "packages/geolibre-workbench/package.json",
+    "packages/geolibre-workbench/cordis.patch.yml",
+    "packages/geolibre-workbench/locale/*.json",
+    "packages/geolibre-workbench/icon.svg",
+    "packages/geolibre-workbench/fixtures",
+    "packages/geolibre-workbench/README.md",
+    "packages/geolibre-workbench/LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}

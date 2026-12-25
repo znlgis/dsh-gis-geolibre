@@ -13,7 +13,14 @@ GeoLibre map workbench for [DeepSeek Harness](https://github.com/deepseek-ai) (D
 
 ## Install
 
-From the DSH Plugin Manager, add the npm package `@dsh-gis/dsh-gis-geolibre`. For a local checkout, install the package directory with `install_bundle` / **Add plugin**.
+From the DSH Plugin Manager, install the bundle in one of these ways:
+
+- **npm**: add the package name `@dsh-gis/dsh-gis-geolibre`.
+- **GitHub release tarball**: paste the tag URL (the repository root is the DSH bundle; the plugin code lives in `packages/geolibre-workbench/`):
+  `https://github.com/znlgis/dsh-gis-geolibre/archive/refs/tags/v0.0.2.tar.gz`
+- **Local checkout**: install the **repository root** directory with `install_bundle` / **Add plugin** (not the `packages/geolibre-workbench` subdirectory — it has no root bundle manifest of its own).
+
+Both the root and `packages/geolibre-workbench/package.json` carry the version; bump both together.
 
 After install, set the plugin config (Plugin Manager → **GeoLibre 地图工作台** → config, or the profile's `cordis.patch.yml`):
 

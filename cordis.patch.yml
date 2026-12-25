@@ -1,0 +1,14 @@
+# DSH bundle patch for @dsh-gis/dsh-gis-geolibre (installed from the repo root or npm).
+# The plugin package itself lives under packages/geolibre-workbench/.
+# After install, set runtimeDir and workspaceRoots in the plugin config
+# (Plugin Manager -> GeoLibre map workbench -> config / the profile cordis.patch.yml).
+- insert:
+    - id: geolibre-workbench
+      name: '@dsh-gis/dsh-gis-geolibre'
+      config:
+        # Absolute path to a GeoLibre desktop build directory (contains index.html).
+        # Leave empty to configure after install; the map panel shows a hint.
+        runtimeDir: ''
+        requestTimeoutMs: 30000
+        # Absolute paths the workbench may open/save/import. Empty = no file access.
+        workspaceRoots: []

@@ -1,6 +1,6 @@
 {
   "name": "@dsh-gis/dsh-gis-geolibre",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
   "type": "module",
   "license": "MIT",
