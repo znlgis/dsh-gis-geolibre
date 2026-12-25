@@ -5,14 +5,14 @@
   "commit": "b8dc9cc8f33504d37759657f2bf3c30d2475a1fc",
   "source": "https://github.com/opengeos/GeoLibre",
   "license": "MIT",
-  "builtAt": "2026-12-25T08:52:15.178Z",
+  "builtAt": "2026-12-25T09:41:58.172Z",
   "builtWith": "Node.js 22.24.0 / npm 10.9.9; npm ci; npm run build -w geolibre-desktop",
   "build": "apps/geolibre-desktop/dist-dsh (embed-mode web build: GEOLIBRE_EMBED=1, GEOLIBRE_PGLITE_CDN=1; default app base /; no PWA service worker) copied to runtime/geolibre",
   "patches": [
     "docs/patches/geolibre-0001-embed-origin-dsh-desktop.patch",
     "docs/patches/geolibre-0002-assistant-embed-bridge.patch"
   ],
-  "notes": "Bundled from the upstream v3.15.0 tag plus the two rebased DSH patches. 0001 also keeps custom-scheme origins (dsh-app://app) out of postMessage targets (wildcard fallback for such hosts) so the v2 embed API and M3 bridge work when the Host allowlists both an HTTP origin and dsh-app://app. JupyterLite Notebook site is not built (optional `jupyter lite` CLI missing at build time); core map, SQL, processing, export and assistant bridge are unaffected.",
+  "notes": "Bundled from the upstream v3.15.0 tag plus the two rebased DSH patches. 0001 admits dsh-app://app as an embed origin and, when any allowlisted host uses a custom scheme, broadcasts v1/v2 embed events to window.parent with target '*'; this is what makes the DSH Desktop (dsh-app://app) parent receive ready/ack and reach the connected state. Pure-HTTP allowlists keep exact origins. JupyterLite Notebook site is not built (optional `jupyter lite` CLI missing at build time); core map, SQL, processing, export and assistant bridge are unaffected.",
   "buildCommand": "GEOLIBRE_EMBED=1 GEOLIBRE_PGLITE_CDN=1 npm run build -w geolibre-desktop -- --outDir dist-dsh",
   "serviceWorker": false,
   "bundledOptional": "JupyterLite Notebook site is not built into this runtime (optional `jupyter lite` CLI missing at build time); core map, SQL, processing, export and assistant bridge are unaffected."

@@ -22,11 +22,17 @@ a new plugin version with a newer bundled runtime.
 keeps custom-scheme origins out of `postMessage` targets: browsers reject
 `dsh-app://app` as a `targetOrigin`, which in upstream v3.15.0 aborted the whole
 outbound event batch (including v2 `ack`s) whenever both an HTTP origin and
-`dsh-app://app` were allowlisted. `isPostMessageTarget` filters those targets and
-falls back to `"*"` for a custom-scheme host (the target is still only
-`window.parent`); `0002` is the M3 assistant state bridge. Both were re-based from
-the older M0/M3 snapshots to the v3.15.0 source (the original context no longer
-applied).
+`dsh-app://app` were allowlisted. `isPostMessageTarget` distinguishes HTTP(S)
+origins from custom schemes and never passes a custom scheme to `postMessage`.
+An allowlist that contains **any** custom-scheme host (the DSH Desktop case:
+`http://127.0.0.1:<dsh port>` **and** `dsh-app://app`) falls back to the `"*"`
+target as a whole: filtering the custom scheme would leave only the HTTP entry
+and DSH Desktop's real parent (`window.parent`, `dsh-app://app`) would never
+receive the v1/v2 `ready` or `ack` events — the workbench stayed on "GeoLibre
+加载中…" even though GeoLibre itself had loaded. The target is still only
+`window.parent` (which was allowlisted as a sender), never an arbitrary window.
+`0002` is the M3 assistant state bridge. Both were re-based from the older M0/M3
+snapshots to the v3.15.0 source (the original context no longer applied).
 
 The embed-mode build is used instead of the standalone PWA build so the iframe
 does not register a service worker (which would cache assets under the plugin's
@@ -134,9 +140,34 @@ must include both patches above for the M3 native-assistant bridge.
   screenshot, `geolibre_status` reported `assistant.supported:true` (patch 0002)
   and `docRevision:1 / savedRevision:1`, and the tab no longer showed the old
   "GeoLibre 构建目录为空" hint. Screenshot:
-  `docs/evidence/geolibre-3.15.0-dsh-workbench-live.webp`. The desktop page's
-  origin is `dsh-app://app`; the iframe's `event.origin` is its own loopback
-  origin (`http://127.0.0.1:<port>`).
+  `docs/evidence/geolibre-3.15.0-dsh-workbench-live.webp`.
+- **DSH Desktop (`dsh-app://app`) broadcast fix, verified live.** The desktop
+  page's origin is `dsh-app://app`; the iframe's `event.origin` is its own
+  loopback origin (`http://127.0.0.1:<port>`). The Host's deployment policy
+  allowlists both the DSH HTTP origin and `dsh-app://app`. After an earlier fix
+  that only removed the invalid `dsh-app://app` entry from the broadcast target
+  list, an actual DSH Desktop restart still showed "GeoLibre 加载中…" forever:
+  GeoLibre had loaded (canvas + UI present) but the v1/v2 `ready` events went to
+  the HTTP origin entry only, not to the real `window.parent` (`dsh-app://app`),
+  so `geolibre_status` stayed `E_NOT_CONNECTED` (and `assistant-state` POSTs
+  arrived with a stale client id, 409). Fix: when ANY allowlisted host is a
+  custom-scheme origin, the whole broadcast target list degrades to `"*"`
+  (`embedEventTargets` in `embed-api.ts` and `broadcastTargets` in
+  `embedHost.ts`); pure-HTTP allowlists keep exact origins. After rebuilding
+  `runtime/geolibre` and reloading the DSH page, `data-geolibre-status` reached
+  `connected`, the status bar showed the green **已连接 DSH**, `geolibre_status`
+  returned `ok:true` with `cities`, `assistant.supported:true`, and
+  `geolibre_probe` returned `ok:true` with a 1063×914 screenshot. This was
+  re-checked 5 s later (still connected).
+- **DSH Desktop client hot-reload caveat (operational).** `client.js` is served
+  from a hashed plugin bundle URL (`plugins/??...client.js,rev=<hash>`). Editing
+  `client.js` in place while DSH Desktop is running made the open page keep the
+  old `rev` URL, which then 404s (the bundle logs "skipped after an earlier
+  failure" and the tab stops working); reloading the page did not refresh the
+  rev. A full DSH Desktop restart fixes it. Runtime-only changes
+  (`runtime/geolibre/**`) do not change the rev; reloading the DSH page reloads
+  the iframe with the new hashed assets. Keep this in mind when validating
+  client.js changes live — restart DSH Desktop rather than hot-editing it.
 - Known limit observed live: with DSH's display scaling, `geolibre_probe` /
   `geolibre_render` PNGs are captured at the map canvas's backing-store size
   (e.g. 1063×914) while the on-screen iframe is scaled by CSS, so the exported
