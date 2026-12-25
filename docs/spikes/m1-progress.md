@@ -140,3 +140,10 @@
 - 已实现：Client 注入 `theme` 服务，`ctx.theme.getTheme().active.colorScheme` → `THEME`（dark/light），`ctx.on('theme/change', …)` 订阅 → 更新 state.scheme → iframe 重载（与 locale 同一机制）；iframe URL 追加 `&theme=dark|light`。同时给 geolibre_status 加了诊断字段 `clientTheme` / `clientLocale` / `iframeSrc`。
 - 实测：DSH 主题按钮显示“切换到深色模式”（即 DSH 认为是 light）、`geolibre_status.clientTheme === "light"`、`iframeSrc` 为 `…/?loading=true&embed=1&locale=zh&theme=light`，但 GeoLibre 界面仍是深色（顶栏、侧栏、面板）。关闭再打开 tab 强制重载 iframe 后仍然深色。DSH 自身界面在这台机器上切深色时像素也未变暗（上一轮记录），与用户描述不一致——theme 服务/按钮的状态和实际渲染可能不同步，也可能是别的原因。
 - 排查过：GeoLibre 源码与 dist 的 `?theme=` 读取存在；setThemeMode 只有 user toggle 与 map recipe 调用；sample 项目 preferences 无 theme；desktop settings 的 theme.scheme 是指强调色不是明暗；没有 embed 专属 theme 覆盖；未见启动时改写 query 的代码。**尚未定位原因，问题未解决。**
+
+## 第十四轮（用户确认 GeoLibre 已能跟随 DSH 主题切换；补主题轮询兜底与诊断）
+
+- 用户告知“现在 GeoLibre 可以跟随 DSH 的主题切换”，并提醒“地图的底色一直是深色是正常的”——此前我把深色地图画布误读为 GeoLibre UI 仍是深色。
+- 期间为主张跟随做了加固：在 `ctx.on('theme/change', ...)` 之外加了 500ms 轮询 `ctx.theme.getTheme().active.colorScheme` 的兜底（防止 change 事件与快照提交竞争），dispose 时清理；`geolibre_status` 新增 `bodyDark` / `themeSource` / `themeSnapshotScheme` 诊断字段。
+- 重开工作台后诊断：`themeSource=system`、`bodyDark=false`、`themeSnapshotScheme=light`、`clientTheme=light`、`iframeSrc=…&theme=light`（此时 DSH 偏好为跟随系统-浅色）。用户已确认切换时 GeoLibre 会跟随，本轮以此为准记录为通过；我自己的自动化观察只看到跟随系统浅色的静态快照，未能独立复现切换瞬间。
+- 待提交：轮询兜底 + 新增诊断字段 + 本轮记录。

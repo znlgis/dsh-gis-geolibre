@@ -665,6 +665,7 @@ export async function apply(ctx, config = {}) {
           project: { name: summary?.projectName ?? null, layerCount: summary?.layerCount ?? null, stateSeq: summary?.stateSeq ?? null },
           projectPath: r.conn.projectPath ? relativeWorkspacePath(r.conn.projectPath) : null,
           ...(summary ? { clientTheme: summary.scheme ?? null, clientLocale: summary.locale ?? null, iframeSrc: summary.iframeSrc ?? null } : {}),
+          ...(summary ? { bodyDark: summary.bodyDark ?? null, themeSource: summary.themeSource ?? null, themeSnapshotScheme: summary.themeSnapshotScheme ?? null } : {}),
         }
       } catch (err) { return toolError(r.sessionId, err) }
     },

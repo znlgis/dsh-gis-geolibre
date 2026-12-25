@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
     const LANG_LISTENERS = new Set()
     let THEME = 'light'
     const THEME_LISTENERS = new Set()
+    let READ_THEME_SNAPSHOT = function () { return null }
     function t2(zh, en) { return LANG === 'en' ? en : zh }
 
     function newId() {
@@ -196,7 +197,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (method === 'getSummary') {
-            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection, scheme: THEME, locale: LANG, iframeSrc: iframeRef.current ? iframeRef.current.src : null } })
+            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection, scheme: THEME, locale: LANG, iframeSrc: iframeRef.current ? iframeRef.current.src : null, bodyDark: typeof document !== 'undefined' && document.body ? document.body.hasAttribute('data-ds-dark-theme') : null, themeSource: typeof document !== 'undefined' && document.documentElement ? document.documentElement.dataset.dsThemeSource ?? null : null, themeSnapshotScheme: READ_THEME_SNAPSHOT() } })
             return
           }
           if (!EMBED_METHODS.has(method)) {
@@ -516,12 +517,19 @@ window.__ModuleLoader__.load({
         } catch (e) { /* locale service unavailable: stay zh */ }
         try {
           function readScheme() { const t = ctx.theme.getTheme(); return t && t.active && t.active.colorScheme === 'dark' ? 'dark' : 'light' }
+          READ_THEME_SNAPSHOT = function () { try { return ctx.theme.getTheme().active.colorScheme } catch (e) { return null } }
           THEME = readScheme()
+          function applyTheme() {
+            const next = readScheme()
+            if (next === THEME) return
+            THEME = next
+            for (const fn of [...THEME_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
+          }
           ctx.effect(function () {
-            return ctx.on('theme/change', function () {
-              THEME = readScheme()
-              for (const fn of [...THEME_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
-            })
+            // ctx.on('theme/change') can race the theme runtime's snapshot commit; poll as a fallback.
+            const off = ctx.on('theme/change', applyTheme)
+            const timer = setInterval(applyTheme, 500)
+            return function () { clearInterval(timer); if (typeof off === 'function') off() }
           }, 'geolibre-workbench: theme follow')
         } catch (e) { /* theme service unavailable: stay light */ }
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
