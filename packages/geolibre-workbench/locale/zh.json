@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "GeoLibre 地图工作台（M0 探针）",
-    "description": "在右侧栏嵌入本地托管的 GeoLibre 地图，并提供返回图层、视口与截图的探针工具。"
+    "title": "GeoLibre 地图工作台",
+    "description": "在右侧栏嵌入本地 GeoLibre 地图工作台，并向 DSH 提供查看、查询、截图、导入、保存与地图上下文交接工具。"
   }
 }

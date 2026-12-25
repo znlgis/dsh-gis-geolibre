@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "GeoLibre workbench (M0 probe)",
-    "description": "Embeds a locally hosted GeoLibre map in the right sidebar and exposes a probe tool that returns map layers, viewport and a screenshot."
+    "title": "GeoLibre map workbench",
+    "description": "Embeds a local GeoLibre GIS panel in the right sidebar and gives DSH tools to inspect, query, render, import, save and hand off map context."
   }
 }

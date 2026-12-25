@@ -1,9 +1,33 @@
 {
-  "name": "@local/dsh-gis-geolibre",
-  "version": "0.1.0",
-  "private": true,
+  "name": "@dsh-gis/dsh-gis-geolibre",
+  "version": "0.1.0-rc.0",
+  "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
   "type": "module",
-  "description": "GeoLibre workbench M0 probe for DeepSeek Harness",
+  "license": "MIT",
+  "author": "znlgis",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "geolibre",
+    "gis",
+    "map",
+    "maplibre"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/znlgis/dsh-gis-geolibre.git"
+  },
+  "homepage": "https://github.com/znlgis/dsh-gis-geolibre#readme",
+  "bugs": {
+    "url": "https://github.com/znlgis/dsh-gis-geolibre/issues"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -13,11 +37,13 @@
   "files": [
     "index.js",
     "client.js",
+    "sql.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "fixtures",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

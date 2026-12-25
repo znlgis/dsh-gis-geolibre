@@ -7,11 +7,11 @@
  * receives probe requests from the Host tool and posts their acknowledgements.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-gis-geolibre',
+  id: '@dsh-gis/dsh-gis-geolibre',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const PLUGIN_ID = '@local/dsh-gis-geolibre'
+    const PLUGIN_ID = '@dsh-gis/dsh-gis-geolibre'
     const KIND = 'geolibre-workbench'
     const EMBED_METHODS = new Set([
       'listLayers', 'getViewport', 'getRenderer', 'exportImage', 'setView',
