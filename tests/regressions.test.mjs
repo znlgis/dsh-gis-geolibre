@@ -274,3 +274,29 @@ test('a draft changed while briefly observed as staged is reviewed instead of be
   assert.ok(state.json.activePreview, 'draft must be offered for review')
   assert.equal(wb.project.layers[0].visible, false, 'draft edits are not restored before review')
 })
+
+test('Host activates with no config at all (default dataDir resolution)', async (t) => {
+  const { apply } = await import('../index.js')
+  const routes = new Map(), tools = new Map()
+  const disposers = []
+  const ctx = {
+    webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
+    tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+    attachments: { async saveImages(images) { return images } },
+    agents: { get() { return undefined } },
+    effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); return d },
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gwb-activate-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = path.join(tmp, 'home')
+  try {
+    await apply(ctx, {})
+    assert.equal(routes.size, 13)
+    assert.equal(tools.size, 8)
+    for (const name of ['geolibre_status', 'geolibre_change', 'geolibre_ai']) assert.ok(tools.has(name), name)
+  } finally {
+    for (const d of disposers.reverse()) { try { d() } catch { /* ignore */ } }
+    if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

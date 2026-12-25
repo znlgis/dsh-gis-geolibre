@@ -152,7 +152,7 @@ Repo: `https://github.com/znlgis/dsh-gis-geolibre`. The repository root **is** t
 - `m3.js` – pure M3 helpers: ContextPack v2 builder/formatter (bounded fields/rows, secret redaction, untrusted-data notice), `diffProjects`, delegation prompt builder and option validators.
 - `skills/geolibre-workbench/SKILL.md` – packaged DSH skill registered at runtime by the Host (GWB v1.1).
 - `sql.js` – read-only SQL subset.
-- `tests/` – Node test suite, 212 tests (`npm test`), no npm dependencies:
+- `tests/` – Node test suite, 213 tests (`npm test`), no npm dependencies:
   - `m2.test.mjs` / `m2.edge.test.mjs` – declarative change model: style/filter/legend validation, atomic batches, `layer.add` isolation, fingerprints and diff summaries.
   - `m3.test.mjs` / `m3.edge.test.mjs` – ContextPack v2 bounds, field whitelist, camelCase/nested secret redaction, `diffProjects`, delegation validators and prompt.
   - `sql.test.mjs` – read-only SQL subset: tokenizer, expressions, aggregates, joins, ordering, paging and write/alias rejection.
