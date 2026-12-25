@@ -329,7 +329,9 @@ window.__ModuleLoader__.load({
         function cancelHandoff() { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
         let auditIsOpen = false
         let handoffIsOpen = false
-        function onKeyDown(e) { if (e.key !== 'Escape') return; if (handoffIsOpen) { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) } else if (auditIsOpen) { auditIsOpen = false; set({ auditOpen: false, auditError: '' }) } }
+        let auditReturnFocus = null
+        function restoreFocus(el) { try { if (el && typeof el.focus === 'function' && document.contains(el)) el.focus() } catch (e) { /* ignore */ } }
+        function onKeyDown(e) { if (e.key !== 'Escape') return; if (handoffIsOpen) { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) } else if (auditIsOpen) { auditIsOpen = false; set({ auditOpen: false, auditError: '' }); restoreFocus(auditReturnFocus); auditReturnFocus = null } }
         window.addEventListener('keydown', onKeyDown)
         async function loadAudit() {
           try {
@@ -340,9 +342,12 @@ window.__ModuleLoader__.load({
           } catch (err) { set({ auditError: String((err && err.message) || err).slice(0, 200) }) }
         }
         async function toggleAudit() {
-          auditIsOpen = !auditIsOpen
+          const opening = !auditIsOpen
+          if (opening) auditReturnFocus = document.activeElement
+          auditIsOpen = opening
           set({ auditOpen: auditIsOpen, auditError: '' })
           if (auditIsOpen) await loadAudit()
+          else { restoreFocus(auditReturnFocus); auditReturnFocus = null }
         }
         let conflictCurrent = null
         let pendingSaveExpected = null
@@ -576,6 +581,13 @@ window.__ModuleLoader__.load({
             return function () { clearInterval(timer); if (typeof off === 'function') off() }
           }, 'geolibre-workbench: theme follow')
         } catch (e) { /* theme service unavailable: stay light */ }
+        ctx.effect(function () {
+          const el = document.createElement('style')
+          el.setAttribute('data-geolibre-focus', 'm1')
+          el.textContent = '[data-geolibre-action]:focus-visible, [data-geolibre-open]:focus-visible, [data-geolibre-open-workbench]:focus-visible, [data-geolibre-save-conflict] button:focus-visible, [data-geolibre-save-confirm] button:focus-visible, [data-geolibre-audit] button:focus-visible { outline: 2px solid var(--dsw-alias-border-selected, #4c8dff); outline-offset: 2px; }'
+          document.head.appendChild(el)
+          return function () { el.remove() }
+        }, 'geolibre-workbench: focus-visible styles')
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: PLUGIN_ID,

@@ -156,3 +156,13 @@
 - **保存冲突 UI（已实测）**：新增 §GET /geolibre-m1/revision§（按 sessionId 返回 docRevision/savedRevision/viewHash/dirty）。顶栏“保存”改为两步：先取 revision → 显示“将在 docRevision N 基础上保存。确认保存？[确认保存][取消]” → 确认时 POST §/geolibre-m1/save§ 带 §expectedDocRevision§。若为 409 §E_REVISION_CONFLICT§，显示 §alertdialog§ “保存冲突”（期望/当前 revision + 消息）与 [用最新版本覆盖保存] [取消]；覆盖保存用 409 返回的当前 docRevision 重试。
   - 实测：打开 sample 副本 → 点保存（确认条 docRevision 1）→ 在确认条打开时 import 一图层（doc 变 2）→ 点确认保存 → 409 冲突对话框“期望 docRevision 1，当前 2” → 点“用最新版本覆盖保存” → doc=2/saved=2/dirty=false，磁盘文件 2 层。
 - **键盘可达性（仍只有部分）**：本轮再次尝试用 Tab 遍历（30 次 / 180s 上限，读无障碍树每步都很慢），但树里 §focused§ 命中多为聊天记录文本（不是真实焦点控件），没有得到可靠的完整焦点顺序；Tab 进入 iframe「项目名称」Edit（上一轮）与 Escape 关外壳面板（第十轮）仍有效。**完整 Tab 顺序、焦点陷阱、读屏专项仍未完成**——工具的无障碍树读取成本太高，且 after 多次读取 focal 信息丢失。不建议宣称键盘专项通过。
+
+## 第十六轮（键盘可达性专项收口）
+
+- 用 Windows UI Automation §AutomationElement.FocusedElement§ 做快速焦点读数（PowerShell 脚本，约 1s/次），配合 cua §pressKey('Tab')§ 走完了完整的关键路径，终于拿到可靠的焦点序列：
+  - 从 composer 输入框（§发消息或创建任务…§ Edit）起：添加文件 → 访问模式 → 选择模型 → 开始录音 → 进度 → 打开任务树 → 再回到输入框 → … → §GeoLibre 地图§ 按钮 → §GeoLibre 工作台§ TabItem → 关闭 → 新标签页 → 分栏 → 全屏 → 收起右侧边栏 → **交给 DSH** → **保存** → **操作记录** → 进入 GeoLibre iframe 内的菜单（项目/编辑/视图/添加数据…）。
+  - 说明：Tab 也覆盖 DSH 自身的侧边栏、会话列表、环境面板和聊天记录中的文件链接按钮（较长）。
+- **键盘激活实测**：Shift+Tab 回到 §操作记录§ → Enter → 审计面板打开；Tab → §刷新§ → §关闭§；Enter 关闭。再次 Enter 打开后按 §Escape§ 也能关闭。
+- **修复的焦点问题**：关闭审计面板后焦点原本掉到 §Document§（丢失）。已加 §auditReturnFocus§：打开时记录 §document.activeElement§，关闭（按钮或 Escape）时 §focus()§ 回原按钮。复测：关闭后焦点 = §操作记录§ Button（Enter 和 Escape 两条路径都通过）。
+- **新增 focus-visible 样式**：§ctx.effect§ 注入 §<style data-geolibre-focus>§，对 §[data-geolibre-action]§、外链按钮、保存确认/冲突按钮、审计面板按钮给 §:focus-visible§ 2px 轮廓（§--dsw-alias-border-selected§，fallback #4c8dff），清理时移除。
+- 仍未做的更细的：焦点陷阱（面板不是模态，未做 trap）、完整读屏朗读一致性审查、深色下的 focus 轮廓对比度。
