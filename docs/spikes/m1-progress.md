@@ -123,3 +123,13 @@
 - 改动：Client 每次加载 iframe 时追加 `&locale=`（`state.locale`：DSH active 以 en 开头 → en，否则 zh）；`LANG_LISTENERS` 的监听同时更新 `state.locale`，主 effect 依赖从 `[sessionId]` 改为 `[sessionId, state.locale]`，切语言时清理旧 EventSource 并重新 `boot()`/重载 iframe，`loadProject` 重新加载默认项目。**切换语言会重载工作台（未保存的临时状态回到默认项目）。**
 - 重载插件后 `geolibre_status` 仍返回 connected / `Python authoring round trip`。
 - **视觉验证通过（解锁后截图）**：GeoLibre 顶部菜单 `Project / Edit / View / Add data / Controls / Help`，`Exit`、`Presentation tools`、`Layers`、`All/90/10/below` 比例尺/图层面板、`Coords / Zoom / Bearing / Pitch / BBox`、`Play automatically / Return to chapter view`、`Map CRS: Globe`、`Diagnostics` 均为英文，底图地名英文；同时 `geolibre_status` 仍 connected、`Python authoring round trip`。外壳仍有少量中文（`图层 1`、`会话 session-…`、handoff 正文等）未翻译。**切回中文也已实测**：DSH 切回中文后外壳按钮回中文（已连接 DSH / 交给 DSH / 保存 / 操作记录），GeoLibre 菜单也回中文（项目 / 编辑 / 视图 / 添加数据 / 控件 / 帮助；退出、演示工具、图层、自动播放、回到本章视图；底栏 坐标 / 缩放 / 方位角 / 俯仰角 / 边界框、地图 CRS、诊断信息），geolibre_status 仍 connected、doc=1、dirty=false。
+
+## 第十二轮（主题深/浅色核对 + 键盘可达性专项：部分完成，深色未观察到生效）
+
+- **主题核对（未能确认深色生效）**：通过 DSH 顶栏主题按钮 §切换到深色模式§（无障碍 §Invoke§）切换后，按钮标签确实变为 §切换到浅色模式§（再切回也变回），但截图取色显示会话区、外壳顶栏、工作区顶栏仍是 §(255,255,255)/(254,254,254)§，与浅色时一致；等待 2.5s 无变化；再切浅色→切深色（等 2.5s）仍白；按 F5 重载后仍白。DSH 主题 CSS 里深色由 §body[data-ds-dark-theme]§ 覆盖 §--dsw-alias-*§ token（§dsh-client-ui-theme/src/styles/design-platform.css§，token 名 §--dsw-alias-bg-base§/§label-primary§ 存在且我们的 header 确实引用），但本次会话里没观察到页面像素变暗，**无法确认 DSH 的深色主题实际生效**，因此“深色下外壳可读性”仍为未验证（不是我们插件的样式结论）。浅色下外壳顶栏/按钮/面板显示正常（历次截图）。
+- **键盘可达性（部分）**：
+  - 无障碍树里外壳按钮有 §Invoke§ / §ExpandCollapse§ 动作，可通过键盘等价动作激活（本次用 action 打开 Activity）。
+  - Tab 从 DSH 主题按钮开始，下一次 Tab 焦点进入 GeoLibre iframe 内的 §项目名称§ Edit（无障碍 §Edit focused§），说明键盘焦点可以进入 iframe；Tab 完整遍历因 CUA 无障碍树读取每次较慢而在 60s 超时，未完成；焦点陷阱 / 读屏专项未做。
+  - 此前已验证 Escape 关闭 Activity 面板（外壳焦点时生效；焦点在 iframe 内不会冒泡）。
+  - §手头操作§（08:59）之后主题按钮状态：F5 后已回到浅色显示。
+- **仍未做**：真实 §AbortSignal§ 取消实测、完整 SQL 方言（GROUP BY/JOIN/表达式投影）、保存冲突弹窗。
