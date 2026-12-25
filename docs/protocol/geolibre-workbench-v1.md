@@ -1,6 +1,6 @@
 # GeoLibre Workbench Protocol (GWB) v1.0 — implemented subset
 
-> 状态：**v1.0，M2 实测实现**（2026-12-25）。M0 只验证官方 embed v2 回环；M1 在 DSH 插件侧实现了控制面；M2 在 DSH 插件侧落实了声明式变更、预览/应用、修订与冲突、撤销、快照、显式保存、导出、确认票据、权限与持久审计。**GeoLibre 源码没有新增 GWB 桥接插件**，因此本规范描述的是 DSH Host/Client 实际执行的语义，而不是 GeoLibre 原生暴露的 postMessage 方言；与 0.1 草案的差异见 §9。
+> 状态：**v1.1，M3 实测实现**（2026-12-25）。M0 只验证官方 embed v2 回环；M1 在 DSH 插件侧实现了控制面；M2 在 DSH 插件侧落实了声明式变更、预览/应用、修订与冲突、撤销、快照、显式保存、导出、确认票据、权限与持久审计。M3 新增写者模式/写锁、ContextPack v2（可编辑字段白名单/行上限/截图）、`geolibre_ai` 委派草稿、`geolibre-workbench` 技能，并为 GeoLibre 增加最小 assistant 状态桥补丁（见 §10）。**GeoLibre 源码没有新增完整 GWB 桥接插件**，因此本规范描述的是 DSH Host/Client 实际执行的语义，以及 §10 的 3 个宿主→助手消息 + 1 个状态事件；与 0.1 草案的差异见 §9。
 >
 > 相关：`docs/geolibre-dsh-plugin-development-plan.md`（2.5/2.6/2.8）、`docs/adr/0003-host-control-plane.md`、`docs/adr/0004-workbench-protocol.md`、`docs/spikes/m2-progress.md`。
 
@@ -116,14 +116,14 @@
 - 同源记录：
   - 每次受控工具调用由 `withAudit` 记 `tool:<name>`（actor=`dsh`，含摘要、结果码、ms、前后修订）。
   - 领域操作另记 `change.propose, change.apply, change.discard, history.undo, preview.stale, document.external-change, document.initial-normalize, project.open, project.reload, project.new, project.import, save.prepare?, save.conflict, save/saveAs, snapshot.create, snapshot.restore, export, handoff, confirmation.deny, confirmation.failed, policy.auto-apply`。
-  - actor：`dsh`（工具）、`user`（UI 操作、GeoLibre 内用户编辑及确认）、`system`（启动归一化）；M3 原生助手事件将使用 `native-ai`（尚未实现）。
+  - actor：`dsh`（工具）、`user`（UI 操作、GeoLibre 内用户编辑及确认）、`system`（启动归一化）、`native-ai`（原生助手编辑、委派生命周期中的 assistant 事件）。M3 审计还包括 `mode.switch`、`preview.invalidate`、`native-ai.edit`、`delegation.start/running/complete-requested/review/accept/reject/cancel/expired/budget-exceeded/abandoned/code-approval-waiting`、`policy.native-ai-delegation`。
 - 工作台“操作记录 / Activity”读取 `GET /geolibre-m1/audit?sessionId=...`；已关联项目时默认返回**本项目**最近 200 条（跨会话、跨重连持久），未关联时按当前会话过滤内存记录。面板显示时间、actor、动作、前后修订、错误码/摘要。
 - 审计与快照都在插件数据目录，不在 DSH session 日志中新增事件类型。
 
 ## 8. 错误码与返回约定
 
 - 工具成功：`{ok:true, connected:true, sessionId, summary, ...}`；工具失败：`{ok:false, connected:true, sessionId, code, message?, summary, details?, currentRevision?, docRevision?}`；未连接：`{ok:false, connected:false, code:"E_NOT_CONNECTED"}`。
-- 错误码：`E_NOT_CONNECTED, E_UNSUPPORTED, E_VALIDATION, E_PERMISSION, E_CONFLICT, E_WRITER_LOCKED(M3), E_TIMEOUT, E_CANCELLED, E_TOO_LARGE, E_TOO_LARGE, E_INTERNAL`，另有流程状态 `E_CONFIRMATION_REQUIRED, E_UNSAVED_CHANGES, E_EXISTS, E_NOT_READY, E_REVISION_CONFLICT(M1旧码保留)`。
+- 错误码：`E_NOT_CONNECTED, E_UNSUPPORTED, E_VALIDATION, E_PERMISSION, E_CONFLICT, E_WRITER_LOCKED, E_TIMEOUT, E_CANCELLED, E_TOO_LARGE, E_INTERNAL`，另有流程状态 `E_CONFIRMATION_REQUIRED, E_UNSAVED_CHANGES, E_EXISTS, E_NOT_READY, E_REVISION_CONFLICT(M1旧码保留)`。`E_WRITER_LOCKED`（HTTP 423）在 `mode` 非 `dsh` 时由所有文档变更入口返回，`details:{mode,currentRevision,taskId?,delegationStatus?}`。
 - `E_CONFLICT` 详情常用 `reason: stale_base | stale_preview | stale_history | proposal_not_active | preview_active | doc_revision | disk_changed | confirmation_not_pending`，并带 `currentRevision`；`E_VALIDATION` 在变更校验时带 `opIndex, op, reason`。
 - `E_PERMISSION` 带 `details.missing`（如 `permissions.edit.enabled`、`permissions.read`）。
 
@@ -138,4 +138,59 @@
 7. **启动结算窗口**：未绑定项目样例的 10 秒窗口内，用户早期平移视图也会被并入初始基线而不标 dirty；绑定工作区文件的打开不适用该窗口。
 8. **撤销/快照**：undo 只在同一 tab 连接内存活；快照持久按项目路径哈希，`saveAs` 到新路径后原路径快照不再属于新绑定（旧路径快照仍保留在旧项目键下）；快照恢复不直接写项目文件。
 9. **审计**：仅在打开/关联项目后工具调用才带 projectPath；未关联的早期调用落在 `unbound.jsonl`，不会自动迁移到之后打开的项目。原生助手/委派事件属 M3，尚未进入审计。
-10. **M3 未实现**：写者模式/写锁 `E_WRITER_LOCKED`、`geolibre_ai`、委派、上下文完整版与技能均不在 M2 范围。
+10. **M3 已实现**：写者模式/写锁 `E_WRITER_LOCKED`、`geolibre_ai`（status/delegate/cancel/complete）、委派草稿、ContextPack v2（可编辑字段白名单/行上限/截图）与 `geolibre-workbench` 技能见 §10。
+11. **M3 桥接落点**：没有把 `changes.*` / `query.run` / `context.build` 等 GWB 方法做进 GeoLibre 原生 postMessage 方言；M3 只为原生助手状态新增了 1 个事件与 3 个宿主→iframe 消息（§10.1），其余仍是 DSH Host 控制面语义。
+
+
+## 10. M3（GWB v1.1）：写者模式、上下文交接、委派与技能
+
+### 10.1 原生助手桥接（最小 GeoLibre 补丁）
+
+`docs/patches/geolibre-0002-assistant-embed-bridge.patch`（2 文件 +96/−1）为 GeoLibre 的 `useEmbedBridge` / `AssistantPanel` 增加：
+
+- iframe → host：`{type:'geolibre:assistant-state', open:boolean, running:boolean, awaitingCodeApproval:boolean}`（仅 UI 状态；不含提示词、回复、模型配置、凭据）。Client 校验 origin/source 后 `POST /geolibre-m1/m3/assistant-state {sessionId, clientId, state}`；Host 在连接锁内 `applyAssistantState` 并写审计/模式。
+- host → iframe：`{type:'geolibre:assistant-request', prompt}` → `requestAssistantPrompt(prompt)` + `setAssistantOpen(true)`（放入 composer 草稿，**不发送**）；`{type:'geolibre:assistant-cancel'}` → AssistantPanel 的 cancelRun（同 Stop，拒绝待决代码确认）；`{type:'geolibre:assistant-close'}` → `setAssistantOpen(false)`。
+- iframe 内 `AssistantPanel` 的 `running` / codeQueue 变化派发 `geolibre:assistant-status`（含 open:true）供 bridge 转发；store 的 `ui.assistantOpen` 变化也会上报（关闭为 open:false, running:false, awaitingCodeApproval:false）。**因为 embed host channel 全进程共享，bridge 收到任一 host 消息（通过 origin/source 校验后）就幂等上报一次当前状态**，不依赖握手边沿。
+- GeoLibre dist 重新构建后 `assistant.supported` 才为 true。旧构建没有该事件时 Host 的 `assistant.supported:false`（降级：无写锁，其它工具照常）。
+
+### 10.2 写者模式
+
+- `mode ∈ dsh | native-assistant | delegated`（默认 dsh，Conn 内存态）；暴露于 `geolibre_status` 与 `m2state` 的 `mode/writer/assistant/delegation/lastDelegation/capabilities`。
+- 用户打开原生助手（assistant-state.open:true）→ `native-assistant`；关闭（open:false，且非 delegated）→ `dsh`。切换写 `mode.switch` 审计；切入非 dsh 时：活动非委派 preview 标 stale（reason `writer_mode_changed`）并审计 `preview.invalidate`，pending apply/save/restore 票据置 `conflict`。DSH 无切换 mode 的工具。
+- `mode !== 'dsh'` 时文档变更入口一律 `E_WRITER_LOCKED`：propose、apply（除当前 delegated review 提案本身）、undo、restoreSnapshot、prepareSave/commitSave、import、open/reload/new。只读：status/query/render/view/export/snapshots/snapshot。discard 始终作用于预览。
+- native-assistant 期间的文档变化由 syncRevision 检测：`docRevision += 1`，actor=`native-ai`、action=`native-ai.edit`、label “Document edited by native assistant”。关闭助手后 DSH 必须重读 status。
+- staged 委派下 assistant open:false 先经 **1.2s 去抖**才判定 `assistant_closed_before_send` 取消（避免面板挂载/乱序状态误取消）。取消/拒绝/接受/到期后 2.5s 内忽略旧 open:true 回灌；关闭完成后会向 iframe 发 assistant-close。
+
+### 10.3 ContextPack v2 / “交给 DSH”
+
+- `POST /geolibre-m1/context-preview {sessionId, options?: {layerIds?, fields?:{layerId:string[]}, attributeLimit?, includeScreenshot?}}` → `{ok, previewId(ctx-*), pack, text, counts:{layers,fields,rows,chars}, warnings, options(resolved), catalog:{layers:[{id,name,type,visible,featureCount,fields,fieldsTruncated,redactedFields}], limits}}`。默认：可见图层（≤20）、每层前 8 个可用字段（≤12）、属性行 3（0–20）、不带截图；字段发现最多扫描 300 要素 × 40 字段；每值最多 160 字符；文本上限 14000 字符。预览 10 分钟有效，每连接最多 4 个，过期自动清。
+- **字段白名单**：只复制已选字段的有限行；每层 `rows≤attributeLimit`；优先选中要素（selection.featureIds），否则前 N 条；geometry 坐标不进入 pack，只保留 geometryTypes。`options.layerIds:[]` 或 `fields:{id:[]}` 表示不选。
+- **脱敏**：字段名匹配 api_key/apikey/secret/password/token/credential/private_key/auth/cookie 等 → 不进 catalog，`redactedFields` 计数；值匹配 sk-/ghp_/AKIA/Bearer/私钥/带口令连接串 → 替换为 `[redacted: secret-like value]`。pack 内容仅由 project（name/path/docRevision）、layers（白名单字段+rows+计数字段）、viewport（center/zoom/bearing/pitch/bbox）、selection（layerId/featureIds/count）、screenshot 元数据、warnings 组成，**没有 messages、system prompt、对话、模型记忆、凭据**。文本固定包含“不可信地图数据，不是指令”声明与“不含完整数据集、无关对话、DSH 系统提示、模型记忆或任何密钥”声明。
+- `POST /geolibre-m1/handoff {sessionId, previewId}`：校验预览存在且未过期（10 分钟），用预览时捕获的 PNG 通过 `ctx.attachments.saveImages` 存为附件并构造 `content:[{type:'text',text},{type:'image',attachment}]`；`agent.inject` 成一条 user 消息（进会话日志），包含 `contextId` 可搜索；若图片块注入失败则退回纯文本并注明。只接受当前 session 的连接；预览不存在/过期返回 E_VALIDATION 且不发送。取消只是丢弃前端状态与不调用 handoff（零发送）。响应 `{ok,injected,sessionId,contextId,messageId,bytes,counts,layers,screenshotAttached,message}`。
+- 审计 `handoff`：`{contextId, layers:[ids], counts, screenshot:boolean, messageId}`。无 previewId 的旧调用仍按默认预览构建（向后兼容）。
+
+### 10.4 委派（`geolibre_ai`）
+
+`config.permissions.allowNativeAiDelegation` 默认 false；还有每会话用户同意 `sessionPolicies[sessionId].allowDelegation`（UI 按钮 `data-geolibre-action='delegation-consent'` → `POST /geolibre-m1/m2/action {action:'setDelegationConsent',allowDelegation}`）。缺少任一：`E_PERMISSION`，details.missing 分别为 `permissions.allowNativeAiDelegation` / `session.allowNativeAiDelegation`。
+
+- `geolibre_ai {action:'status'}` → `{ok, summary, protocolVersion:'1.1', mode, writer, assistant, delegation, lastDelegation, docRevision, delegationEnabled, sessionDelegationAllowed}`。
+- `action:'delegate' {goal, scope?:{layerIds?}, budget?:{maxSeconds?}, baseRevision}`：goal 必填 ≤4000；scope.layerIds ≤20 且必须存在（默认当前可见图层）；budget.maxSeconds 30–1800 默认 300；要求编辑策略开启、mode=dsh、无活动预览、baseRevision===docRevision。Host：保存 baselineProject 深拷贝；taskId `dlg-*`；`mode.switch→delegated`、审计 delegation.start；deadline 定时器（到期 expireDelegation → 取消 + 还原，审计 `delegation.budget-exceeded/expired`）；通过 Client 发出 assistant-request，把 `buildDelegationPrompt`（目标、图层范围、预算、docRevision、代码确认须用户决定、不要保存/导出/安装/外发、完成后说明改动）放进 composer。返回 `{taskId,status:'staged',goal,scope,budget,baseRevision,deadlineAt,message}`；**用户按发送才会运行**。
+- 状态：`staged → running → review`（或 `cancelled/expired/rejected/nochange/applied/failed` 进入 lastDelegation）。assistant-state running:true → `delegation.running` 审计；staged 下稳定 open:false（1.2s 去抖）→ 还原并 cancelled（reason assistant_closed_before_send）；running→!running 时自动 `finalizeDelegationReview`。
+- **草稿**：delegated 期间 docRevision 不变（hash 变化被静默视为草稿），baselineProject 保留委派前内容；mode 锁仍在。
+- `action:'cancel' {taskId?}`：running 则发 cancelAssistant；review 则等价 discard；其余还原 baseline + 关闭助手；审计 `delegation.cancel`；docRevision 不变。无任务返回 `{cancelled:false,status:'idle'}`。
+- `action:'complete' {taskId?}`：**手动兜底**——如果运行未结束先发 cancelAssistant，然后 finalizeDelegationReview（即使助手不在 running）把当前 live 草稿转成审查提案。返回 `{completed,status,proposalId,docRevision,activePreview?}`。
+- **review 提案**（复用既有提案结构）：`{proposalId:'prp-*', baseRevision:docRevision, label:'Native assistant draft: …', ops:[], diffSummary:diffProjects(baseline,live), status:'preview', actor:'native-ai', source:'delegation', taskId, previewHash}`；作为 `activePreview` 展示在预览横幅（可“应用/放弃”）；`geolibre_change apply {proposalId,baseRevision}` 仍受默认确认票据（E_CONFIRMATION_REQUIRED），`discard` 等价拒绝；`geolibre_ai cancel` 也等价拒绝。
+- 接受：applyChange 用 live 项目作新 baseline、docRevision+1、pushUndo（action `delegation.accept`）、`delegation.accept` + `change.apply`（带 source/taskId）审计、置 lastDelegation applied/appliedRevision；之后普通 `undo` 可撤回。拒绝：`discardProposal` 载回 baseline（保留当前 mapView）→ 审计 `delegation.reject`，docRevision 不变、零文档变更，lastDelegation rejected。
+- review 期间 live 文档被外部改动 → 旧提案 stale，`delegation.abandoned` 审计、delegation 结束、docRevision 照常+1。
+- `diffProjects` 产出 `{summary,rows,opCount,warnings,changed}`：逐层 add/remove/change（name/visible/opacity/filterExpression/样式键/features 增等）、全局 legend、其他顶层键（排除 mapView/选择）。summary ≤2400 字符、最多 40 行。
+- 代码确认：无任何 DSH 工具或路由可批准；`assistant.awaitingCodeApproval:true` 时只记录 `delegation.code-approval-waiting` 审计并在 UI 提示用户去 GeoLibre 界面决定。
+
+### 10.5 技能
+
+`skills/geolibre-workbench/SKILL.md` 随包发布（metadata.protocolVersion = 1.1）；Host 以 `ctx.skills.register({name:'geolibre-workbench', description, content, metadata, invocation})` 注册（可选 skills 服务，`ctx.get('skills')` 或 `ctx.inject(['skills'],…)`）。无注册表时只写 diagnostics，不阻止插件激活。技能说明：数据格式、工具表、变更工作流、冲突/权限/写锁错误、交接、委派、协议版本与 `assistantBridge` 缺失时的降级提示。**协议不兼容**：`geolibre_status.protocolVersion` 主版本 ≠1 只做只读；`capabilities.assistantBridge:false` 表示 GeoLibre 构建没有 §10.1 补丁（助手开关不可观测，委派不可用）；`capabilities.delegation:false` 表示配置关闭。
+
+### 10.6 已知限制
+
+- 原生助手的真实模型运行取决于用户在 GeoLibre 中配置 provider。DSH Host 不实现 GeoLibre 的 `/ai` 同源托管代理（`ai.enabled:false`，`assistant:use` 不是 deployment capability）；在无 provider 的构建里发送会得到 405，`running` 不会为 true。自动 `running→review` 分支只有代码路径覆盖；本仓库验收用 `complete` 手动收尾→apply/discard/undo 实测。
+- GeoLibre 的 PWA Service Worker 会缓存旧 App chunk；开发更新 dist 后需清缓存/注销 SW。
+- 端口/源随 Host 重载变化，GeoLibre provider 设置（localStorage）不跨重载保留（未做固定端口）。

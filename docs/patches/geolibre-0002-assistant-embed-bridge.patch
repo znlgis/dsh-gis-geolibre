@@ -1,0 +1,172 @@
+diff --git a/apps/geolibre-desktop/src/components/panels/AssistantPanel.tsx b/apps/geolibre-desktop/src/components/panels/AssistantPanel.tsx
+index 043e83d8..0f718a7b 100644
+--- a/apps/geolibre-desktop/src/components/panels/AssistantPanel.tsx
++++ b/apps/geolibre-desktop/src/components/panels/AssistantPanel.tsx
+@@ -171,6 +171,8 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
+   // Tears down an in-flight drag's window listeners if the panel unmounts
+   // mid-drag (e.g. the user closes it while dragging).
+   const resizeCleanupRef = useRef<(() => void) | null>(null);
++  // DSH workbench bridge: lets the embedding host stop the current run.
++  const cancelRunRef = useRef<() => void>(() => {});
+ 
+   const [height, setHeight] = useState(DEFAULT_PANEL_HEIGHT);
+ 
+@@ -508,6 +510,16 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
+   // provider credits, so sending stays their call. With no provider configured
+   // the composer is not rendered yet; the draft waits in state and is there once
+   // the setup card gives way to it.
++  // DSH workbench bridge (GWB v1.1): report assistant ownership/running state to
++  // the embedding host. UI state only — no prompts, replies, or credentials.
++  useEffect(() => {
++    window.dispatchEvent(
++      new CustomEvent("geolibre:assistant-status", {
++        detail: { open: true, running, awaitingCodeApproval: codeQueue.length > 0 },
++      }),
++    );
++  }, [running, codeQueue.length]);
++
+   useEffect(() => {
+     const applyPendingPrompt = () => {
+       const pending = consumePendingAssistantPrompt();
+@@ -699,6 +711,15 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
+     setRunning(false);
+   };
+ 
++  cancelRunRef.current = cancelRun;
++
++  // DSH workbench bridge: a delegated task may be cancelled by the host.
++  useEffect(() => {
++    const onAssistantCancel = () => cancelRunRef.current();
++    window.addEventListener("geolibre:assistant-cancel", onAssistantCancel);
++    return () => window.removeEventListener("geolibre:assistant-cancel", onAssistantCancel);
++  }, []);
++
+   const stop = () => {
+     cancelRun();
+     // Stop is "be quiet now", so it silences a reply already being read aloud —
+diff --git a/apps/geolibre-desktop/src/hooks/useEmbedBridge.ts b/apps/geolibre-desktop/src/hooks/useEmbedBridge.ts
+index 1c13a67e..239fd774 100644
+--- a/apps/geolibre-desktop/src/hooks/useEmbedBridge.ts
++++ b/apps/geolibre-desktop/src/hooks/useEmbedBridge.ts
+@@ -8,6 +8,7 @@ import type { MapEngine } from "@geolibre/map";
+ import { createBasemapEgressTracker } from "../lib/basemap-egress";
+ import { buildProjectEgressSnapshot, buildProjectSnapshot } from "../lib/build-project-snapshot";
+ import { getEmbedHost, isEmbedded } from "./embedHost";
++import { requestAssistantPrompt } from "../lib/assistant-prompt-request";
+ 
+ // How long to wait after the last store change before posting a fresh project
+ // snapshot to the host. Coalesces the burst of store writes a single user
+@@ -26,7 +27,28 @@ interface RequestStateMessage {
+   type: "geolibre:request-state";
+ }
+ 
+-type InboundMessage = LoadProjectMessage | RequestStateMessage;
++/** Workbench bridge (GWB v1.1): stage a prompt in the native assistant composer (not sent). */
++interface AssistantRequestMessage {
++  type: "geolibre:assistant-request";
++  prompt: string;
++}
++
++/** Workbench bridge (GWB v1.1): cancel the assistant run in flight (same as Stop). */
++interface AssistantCancelMessage {
++  type: "geolibre:assistant-cancel";
++}
++
++/** Workbench bridge (GWB v1.1): close the native assistant panel. */
++interface AssistantCloseMessage {
++  type: "geolibre:assistant-close";
++}
++
++type InboundMessage =
++  | LoadProjectMessage
++  | RequestStateMessage
++  | AssistantRequestMessage
++  | AssistantCancelMessage
++  | AssistantCloseMessage;
+ 
+ /**
+  * Bridges the running app with an embedding host (the GeoLibre Python widget)
+@@ -81,6 +103,30 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
+     let lastPostedContent: string | null = null;
+     let trustedWidget = false;
+ 
++    // DSH workbench bridge (GWB v1.1): assistant ownership/status so the embedding
++    // host can enforce a single writer. This reports UI state only; it never
++    // carries provider credentials or conversation content.
++    let assistantState = { open: false, running: false, awaitingCodeApproval: false };
++    const postAssistantState = () => {
++      if (disposed || !hostChannel.handshakeComplete) return;
++      try {
++        host.postMessage({ type: "geolibre:assistant-state", ...assistantState }, targetOrigin());
++      } catch (error) {
++        console.error("[GeoLibre] Failed to post assistant state", error);
++      }
++    };
++    const onAssistantStatus = (event: Event) => {
++      const detail = (
++        event as CustomEvent<{ open?: boolean; running?: boolean; awaitingCodeApproval?: boolean }>
++      ).detail ?? {};
++      assistantState = {
++        open: detail.open !== false,
++        running: detail.running === true,
++        awaitingCodeApproval: detail.awaitingCodeApproval === true,
++      };
++      postAssistantState();
++    };
++
+     // Embedded GeoTIFFs the host itself supplied, by layer id. Those go back to
+     // it, since it replaces its project with each snapshot and would lose them.
+     // A local file the viewer embeds with Save or Open is not sent to the host.
+@@ -188,6 +234,12 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
+       // framed by a third-party page. note() also marks the handshake complete
+       // and learns the host's origin for scoping outbound messages.
+       if (!hostChannel.note(event)) return;
++      // The embed host channel is a process-wide singleton shared with other
++      // bridges, so another listener may already have completed the handshake.
++      // Report the assistant state after every accepted host message (cheap and
++      // idempotent) instead of relying on seeing handshakeComplete flip here.
++      assistantState = { ...assistantState, open: Boolean(useAppStore.getState().ui.assistantOpen) };
++      postAssistantState();
+       const data = event.data as Partial<InboundMessage> | null;
+       if (!data || typeof data !== "object") return;
+       if (data.type === "geolibre:load-project") {
+@@ -196,10 +248,30 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
+         // Force a snapshot regardless of the dedupe cache.
+         lastPostedContent = null;
+         postState();
++      } else if (data.type === "geolibre:assistant-request") {
++        const prompt = typeof (data as { prompt?: unknown }).prompt === "string" ? (data as AssistantRequestMessage).prompt : "";
++        if (prompt) {
++          requestAssistantPrompt(prompt);
++          useAppStore.getState().setAssistantOpen(true);
++        }
++      } else if (data.type === "geolibre:assistant-cancel") {
++        window.dispatchEvent(new Event("geolibre:assistant-cancel"));
++      } else if (data.type === "geolibre:assistant-close") {
++        useAppStore.getState().setAssistantOpen(false);
+       }
+     };
+ 
+     window.addEventListener("message", handleMessage);
++    window.addEventListener("geolibre:assistant-status", onAssistantStatus);
++    const unsubscribeAssistant = useAppStore.subscribe((state, prev) => {
++      if (state.ui.assistantOpen === prev.ui.assistantOpen) return;
++      assistantState = {
++        ...assistantState,
++        open: state.ui.assistantOpen,
++        ...(state.ui.assistantOpen ? {} : { running: false, awaitingCodeApproval: false }),
++      };
++      postAssistantState();
++    });
+     const unsubscribe = useAppStore.subscribe(scheduleState);
+ 
+     // The one message sent before the host identifies itself. It carries only
+@@ -212,6 +284,8 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
+     return () => {
+       disposed = true;
+       window.removeEventListener("message", handleMessage);
++      window.removeEventListener("geolibre:assistant-status", onAssistantStatus);
++      unsubscribeAssistant();
+       unsubscribe();
+       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+     };

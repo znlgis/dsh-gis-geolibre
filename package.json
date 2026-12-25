@@ -1,7 +1,7 @@
 {
   "name": "@dsh-gis/dsh-gis-geolibre",
-  "version": "0.0.3",
-  "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
+  "version": "0.0.5",
+  "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, changing, saving, and handing bounded map context to DSH, with native-assistant writer locks and delegation.",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
@@ -42,6 +42,8 @@
     "client.js",
     "sql.js",
     "m2.js",
+    "m3.js",
+    "skills/**",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

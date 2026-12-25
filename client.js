@@ -60,10 +60,56 @@ window.__ModuleLoader__.load({
       }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', saveConflict: null, saveConfirm: null, auditOpen: false, auditEntries: [], auditError: '', m2: null, m2Busy: '', m2Note: '', snapshotsOpen: false, snapshots: [], snapshotsError: '', restoreConfirm: null })
+      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, handoffPreviewId: '', handoffCatalog: null, handoffOptions: null, handoffCounts: null, handoffWarnings: [], handoffBusy: false, saveState: 'idle', saveMessage: '', saveConflict: null, saveConfirm: null, auditOpen: false, auditEntries: [], auditError: '', m2: null, m2Busy: '', m2Note: '', snapshotsOpen: false, snapshots: [], snapshotsError: '', restoreConfirm: null })
       const iframeRef = React.useRef(null)
+      const rootRef = React.useRef(null)
       const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
+      // M3.2: the map / controls split is user-resizable (drag the divider), default 3:1
+      // (map 75% / controls 25%), clamped and persisted per browser profile. Only this
+      // ratio changes; the iframe stays the same element in the same fixed top slot.
+      const MAP_RATIO_KEY = 'geolibre-workbench.mapRatio'
+      const MAP_MIN_RATIO = 0.25, MAP_MAX_RATIO = 0.85, MAP_DEFAULT_RATIO = 0.75
+      function clampMapRatio(v) { return Math.max(MAP_MIN_RATIO, Math.min(MAP_MAX_RATIO, v)) }
+      function readMapRatio() {
+        try { const raw = window.localStorage.getItem(MAP_RATIO_KEY); const n = raw === null ? NaN : Number(raw); return Number.isFinite(n) ? clampMapRatio(n) : MAP_DEFAULT_RATIO } catch (e) { return MAP_DEFAULT_RATIO }
+      }
+      const [mapRatio, setMapRatio] = React.useState(readMapRatio)
+      const mapRatioRef = React.useRef(mapRatio)
+      mapRatioRef.current = mapRatio
+      function persistMapRatio(v) { try { window.localStorage.setItem(MAP_RATIO_KEY, String(v)) } catch (e) { /* optional */ } }
+      function applyMapRatio(v) { const next = clampMapRatio(v); setMapRatio(next); persistMapRatio(next); return next }
+      const resizeCleanupRef = React.useRef(null)
+      function beginMapResize(e) {
+        if (e.button !== undefined && e.button !== 0) return
+        const root = rootRef.current
+        if (!root) return
+        e.preventDefault()
+        const rect = root.getBoundingClientRect()
+        if (!rect.height) return
+        const startY = e.clientY, startRatio = mapRatioRef.current
+        const frame = iframeRef.current
+        const prevUserSelect = document.body.style.userSelect
+        document.body.style.userSelect = 'none'
+        if (frame) frame.style.pointerEvents = 'none'
+        const onMove = function (ev) { setMapRatio(clampMapRatio(startRatio + (ev.clientY - startY) / rect.height)) }
+        const finish = function (ev) {
+          window.removeEventListener('pointermove', onMove)
+          window.removeEventListener('pointerup', finish)
+          window.removeEventListener('pointercancel', finish)
+          document.body.style.userSelect = prevUserSelect
+          if (frame) frame.style.pointerEvents = ''
+          resizeCleanupRef.current = null
+          if (ev && ev.type === 'pointerup') { const v = clampMapRatio(startRatio + (ev.clientY - startY) / rect.height); setMapRatio(v); persistMapRatio(v) }
+        }
+        resizeCleanupRef.current = finish
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', finish)
+        window.addEventListener('pointercancel', finish)
+      }
+      React.useEffect(function () { return function () { if (resizeCleanupRef.current) resizeCleanupRef.current(null) } }, [])
+      function nudgeMapRatio(delta) { applyMapRatio(mapRatioRef.current + delta) }
+      function resetMapRatio() { applyMapRatio(MAP_DEFAULT_RATIO) }
 
       React.useEffect(() => {
         let alive = true
@@ -83,6 +129,7 @@ window.__ModuleLoader__.load({
         let lastSelection = null
         let lastM2 = null
         let m2Poll = null
+        let lastAssistantState = { supported: false, open: false, running: false, awaitingCodeApproval: false, updatedAt: null }
 
         function notifyState(msg) {
           projectState = msg.project
@@ -242,6 +289,30 @@ window.__ModuleLoader__.load({
             exportImageSized(req.params || {}).then(result => postAck({ clientId, requestId, ok: true, result }), err => postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }))
             return
           }
+          if (method === 'getAssistantState') {
+            postAck({ clientId, requestId, ok: true, result: lastAssistantState })
+            return
+          }
+          if (method === 'delegateToAssistant') {
+            try {
+              const frame = iframeRef.current
+              if (!frame || !frame.contentWindow || !origin) throw new Error('GeoLibre iframe is not ready')
+              frame.contentWindow.postMessage({ type: 'geolibre:assistant-request', prompt: String((req.params && req.params.prompt) || '') }, origin)
+              postAck({ clientId, requestId, ok: true, result: { staged: true, taskId: String((req.params && req.params.taskId) || '') } })
+            } catch (err) { postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }) }
+            return
+          }
+          if (method === 'cancelAssistant' || method === 'closeAssistant') {
+            try {
+              const frame = iframeRef.current
+              if (frame && frame.contentWindow && origin) {
+                if (method === 'cancelAssistant') frame.contentWindow.postMessage({ type: 'geolibre:assistant-cancel' }, origin)
+                else frame.contentWindow.postMessage({ type: 'geolibre:assistant-close' }, origin)
+              }
+              postAck({ clientId, requestId, ok: true, result: { sent: true, method } })
+            } catch (err) { postAck({ clientId, requestId, ok: false, error: String((err && err.message) || err) }) }
+            return
+          }
           if (method === 'getSummary') {
             postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection, scheme: THEME, locale: LANG, iframeSrc: iframeRef.current ? iframeRef.current.src : null, bodyDark: typeof document !== 'undefined' && document.body ? document.body.hasAttribute('data-ds-dark-theme') : null, themeSource: typeof document !== 'undefined' && document.documentElement ? document.documentElement.dataset.dsThemeSource ?? null : null, themeSnapshotScheme: READ_THEME_SNAPSHOT() } })
             return
@@ -306,6 +377,11 @@ window.__ModuleLoader__.load({
             return
           }
           if (mtype === 'geolibre:error') { set({ error: 'GeoLibre: ' + String(msg.message || 'error') }); return }
+          if (mtype === 'geolibre:assistant-state') {
+            lastAssistantState = { supported: true, open: !!msg.open, running: !!msg.running, awaitingCodeApproval: !!msg.awaitingCodeApproval, updatedAt: new Date().toISOString() }
+            fetch('/geolibre-m1/m3/assistant-state', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, clientId, state: lastAssistantState }) }).catch(function () { /* host reconnecting */ })
+            return
+          }
           if (msg.source !== 'geolibre') return
           if (msg.type === 'selectionChanged') {
             const p = msg.payload || {}
@@ -359,23 +435,69 @@ window.__ModuleLoader__.load({
           if (!res.ok || (data && data.ok === false)) throw new Error((data && (data.message || data.error || data.summary)) || ('HTTP ' + res.status))
           return data || {}
         }
+        let handoffData = null
+        function resetHandoffState() {
+          return { handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, handoffPreviewId: '', handoffCatalog: null, handoffOptions: null, handoffCounts: null, handoffWarnings: [], handoffBusy: false }
+        }
+        async function requestHandoffPreview(options, initial) {
+          if (!handoffIsOpen) return
+          set(initial ? { handoffPhase: 'loading', handoffBusy: true, handoffError: '', handoffText: '', handoffPreviewId: '' } : { handoffBusy: true, handoffError: '' })
+          try {
+            const d = await postJson('/geolibre-m1/context-preview', { sessionId, options: options || {} })
+            if (!handoffIsOpen) return
+            handoffData = d
+            set({ handoffPhase: 'preview', handoffBusy: false, handoffText: String(d.text || ''), handoffPack: d.pack || null, handoffPreviewId: String(d.previewId || ''), handoffCatalog: d.catalog || null, handoffOptions: d.options || null, handoffCounts: d.counts || null, handoffWarnings: Array.isArray(d.warnings) ? d.warnings : [] })
+          } catch (err) { set({ handoffBusy: false, handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+        }
+        function clonedHandoffOptions() {
+          const o = (handoffData && handoffData.options) || { layerIds: [], fields: {}, attributeLimit: 3, includeScreenshot: false }
+          return { layerIds: (o.layerIds || []).slice(), fields: JSON.parse(JSON.stringify(o.fields || {})), attributeLimit: o.attributeLimit, includeScreenshot: !!o.includeScreenshot }
+        }
         async function previewHandoff() {
           handoffIsOpen = true
-          set({ handoffPhase: 'loading', handoffError: '', handoffText: '' })
-          try {
-            const d = await postJson('/geolibre-m1/context-preview', { sessionId })
-            set({ handoffPhase: 'preview', handoffText: String(d.text || ''), handoffPack: d.pack || null })
-          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+          handoffData = null
+          await requestHandoffPreview({}, true)
         }
         async function confirmHandoff() {
+          if (!handoffData || !handoffData.previewId) { set({ handoffError: '没有可发送的上下文预览，请重新预览。' }); return }
           set({ handoffPhase: 'sending', handoffError: '' })
           try {
-            const d = await postJson('/geolibre-m1/handoff', { sessionId })
+            const d = await postJson('/geolibre-m1/handoff', { sessionId, previewId: handoffData.previewId })
             handoffIsOpen = true
-            set({ handoffPhase: 'sent', handoffError: '', handoffText: String((d && d.message) || '已交给 DSH 当前会话。') })
-          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+            handoffData = null
+            set({ handoffPhase: 'sent', handoffError: '', handoffText: String((d && d.message) || '已交给 DSH 当前会话。'), handoffPreviewId: '', handoffBusy: false })
+          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300), handoffBusy: false }) }
         }
-        function cancelHandoff() { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) }
+        function cancelHandoff() { handoffIsOpen = false; handoffData = null; set(resetHandoffState()) }
+        async function toggleHandoffLayer(layerId) {
+          if (!handoffData) return
+          const o = clonedHandoffOptions()
+          const at = o.layerIds.indexOf(layerId)
+          if (at >= 0) o.layerIds.splice(at, 1); else o.layerIds.push(layerId)
+          await requestHandoffPreview(o, false)
+        }
+        async function toggleHandoffField(layerId, field) {
+          if (!handoffData) return
+          const o = clonedHandoffOptions()
+          const arr = Array.isArray(o.fields[layerId]) ? o.fields[layerId] : []
+          const at = arr.indexOf(field)
+          if (at >= 0) arr.splice(at, 1); else arr.push(field)
+          o.fields[layerId] = arr
+          await requestHandoffPreview(o, false)
+        }
+        async function setHandoffLimit(value) {
+          if (!handoffData) return
+          const o = clonedHandoffOptions()
+          o.attributeLimit = Number(value)
+          await requestHandoffPreview(o, false)
+        }
+        async function toggleHandoffScreenshot() {
+          if (!handoffData) return
+          const o = clonedHandoffOptions()
+          o.includeScreenshot = !o.includeScreenshot
+          await requestHandoffPreview(o, false)
+        }
+
         let auditIsOpen = false
         let handoffIsOpen = false
         let auditReturnFocus = null
@@ -515,7 +637,7 @@ window.__ModuleLoader__.load({
           } catch (err) { set({ saveState: 'error', saveMessage: String((err && err.message) || err).slice(0, 300) }) }
         }
         function cancelSaveConflict() { conflictCurrent = null; set({ saveState: 'idle', saveConflict: null, saveMessage: '' }) }
-        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, saveViaUi, confirmSave, cancelSaveConfirm, toggleAudit, loadAudit, overwriteAfterConflict, cancelSaveConflict, loadM2State, loadSnapshots, toggleSnapshots, requestRestore, cancelRestore, runM2Action, applyPreview, discardPreview, undoChange, approveTicket, denyTicket, toggleAutoApply, manualSnapshot, confirmRestore }
+        actions.current = { previewHandoff, confirmHandoff, cancelHandoff, toggleHandoffLayer, toggleHandoffField, setHandoffLimit, toggleHandoffScreenshot, saveViaUi, confirmSave, cancelSaveConfirm, toggleAudit, loadAudit, overwriteAfterConflict, cancelSaveConflict, loadM2State, loadSnapshots, toggleSnapshots, requestRestore, cancelRestore, runM2Action, applyPreview, discardPreview, undoChange, approveTicket, denyTicket, toggleAutoApply, manualSnapshot, confirmRestore }
 
         boot()
 
@@ -540,6 +662,15 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-base, transparent)',
         font: 'inherit',
       }
+      // M3.1/M3.2 layout: the GeoLibre iframe is always the first slot in a
+      // user-resizable fixed-height area (default 3:1 map:controls); showing or
+      // hiding any control panel in the scrollable area below can never resize,
+      // move or remount the map.
+      const frameWrapStyle = { flex: '0 0 ' + (mapRatio * 100).toFixed(2) + '%', minHeight: 180, position: 'relative', overflow: 'hidden', background: '#fff' }
+      const frameStyle = { position: 'absolute', inset: 0, width: '100%', height: '100%', border: '0', display: 'block', background: '#fff' }
+      const dividerStyle = { flex: '0 0 auto', height: 10, cursor: 'row-resize', touchAction: 'none', position: 'relative', background: 'var(--dsw-alias-bg-base, transparent)', borderTop: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', display: 'flex', alignItems: 'center', justifyContent: 'center', userSelect: 'none' }
+      const dividerGripStyle = { width: 36, height: 4, borderRadius: 999, background: 'var(--dsw-alias-border-primary, rgba(127,127,127,.45))', pointerEvents: 'none' }
+      const controlsStyle = { flex: '1 1 0', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 0 }
       const barStyle = {
         display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px',
         borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))',
@@ -552,7 +683,37 @@ window.__ModuleLoader__.load({
       const preview = m2 && m2.activePreview ? m2.activePreview : null
       const confirmations = m2 && Array.isArray(m2.pendingConfirmations) ? m2.pendingConfirmations : []
       const busy = !!state.m2Busy
-      return h('div', { 'data-geolibre-workbench': 'm0', style: rootStyle },
+      const writerMode = m2 ? (m2.mode || 'dsh') : 'dsh'
+      const deleg = m2 && m2.delegation ? m2.delegation : null
+      const modeLabel = writerMode === 'native-assistant' ? t2('原生助手接管中', 'Native assistant owns writer') : writerMode === 'delegated' ? t2('委派草稿中', 'Delegated draft') : t2('DSH 主导', 'DSH leads')
+      return h('div', { 'data-geolibre-workbench': 'm0', ref: rootRef, 'data-geolibre-map-ratio': mapRatio.toFixed(3), style: rootStyle },
+        h('div', { 'data-geolibre-frame-wrap': 'm3', style: frameWrapStyle },
+          state.origin
+            ? h('iframe', {
+                key: frameKey,
+                ref: iframeRef,
+                title: 'GeoLibre 地图工作台',
+                src: state.origin + '/?loading=true&embed=1&locale=' + encodeURIComponent(state.locale || 'zh') + '&theme=' + (state.scheme === 'dark' ? 'dark' : 'light'),
+                'data-geolibre-frame': 'm0',
+                style: frameStyle,
+                allow: 'fullscreen; geolocation',
+              })
+            : h('div', { style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', opacity: 0.7, fontSize: 13 } }, '正在准备 GeoLibre 工作台…')
+        ),
+        h('div', {
+          role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': t2('调整地图高度', 'Resize map area'),
+          'aria-valuemin': Math.round(MAP_MIN_RATIO * 100), 'aria-valuemax': Math.round(MAP_MAX_RATIO * 100), 'aria-valuenow': Math.round(mapRatio * 100),
+          tabIndex: 0, 'data-geolibre-divider': 'm3.2', title: t2('拖动调整地图与下方控件的高度比例（默认 3:1，双击恢复 3:1）', 'Drag to resize the map / controls split (default 3:1; double-click to reset)'),
+          onPointerDown: beginMapResize,
+          onDoubleClick: function () { resetMapRatio() },
+          onKeyDown: function (e) {
+            if (e.key === 'ArrowUp') { e.preventDefault(); nudgeMapRatio(0.05) }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); nudgeMapRatio(-0.05) }
+            else if (e.key === 'Home') { e.preventDefault(); resetMapRatio() }
+          },
+          style: dividerStyle,
+        }, h('span', { 'aria-hidden': true, style: dividerGripStyle })),
+        h('div', { 'data-geolibre-controls': 'm3', style: controlsStyle },
         h('div', { style: barStyle },
           h('span', { 'data-geolibre-status': state.phase, 'aria-live': 'polite', style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
             h('span', { 'aria-hidden': true, style: { width: 8, height: 8, borderRadius: '50%', background: dotColor, display: 'inline-block' } }),
@@ -562,6 +723,7 @@ window.__ModuleLoader__.load({
           state.projectName ? h('span', { style: { opacity: 0.7, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 180 } }, state.projectName) : null,
           m2 ? h('span', { 'data-geolibre-revision': 'm2', style: { opacity: 0.6, whiteSpace: 'nowrap' } }, 'doc r' + m2.docRevision + ' / saved r' + m2.savedRevision + (m2.dirty ? ' • ' + t2('未保存', 'unsaved') : '')) : (state.rev ? h('span', { style: { opacity: 0.5 } }, 'r' + state.rev) : null),
           m2 && !m2.policy.editEnabled ? h('span', { 'data-geolibre-readonly': 'm2', style: { padding: '1px 7px', borderRadius: 999, border: '1px solid currentColor', opacity: 0.8 } }, t2('只读策略', 'Read-only policy')) : null,
+          m2 ? h('span', { 'data-geolibre-mode': 'm3', 'aria-label': t2('写者模式', 'Writer mode'), style: { padding: '1px 7px', borderRadius: 999, border: '1px solid currentColor', opacity: writerMode === 'dsh' ? 0.55 : 0.9, fontWeight: writerMode === 'dsh' ? 400 : 600 } }, modeLabel + (writerMode === 'native-assistant' ? ' · ' + t2('DSH 只读', 'DSH read-only') : '')) : null,
           h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: 6 } },
             h('button', { type: 'button', 'data-geolibre-action': 'undo', title: m2 && m2.nextUndoLabel ? t2('撤销：', 'Undo: ') + m2.nextUndoLabel : '', disabled: busy || !m2 || !m2.undoAvailable, onClick: function () { if (actions.current.undoChange) actions.current.undoChange() }, style: Object.assign({}, actionBtn, { opacity: (!m2 || !m2.undoAvailable) ? 0.45 : 1 }) }, t2('撤销', 'Undo')),
             h('button', { type: 'button', 'data-geolibre-action': 'snapshots', 'aria-expanded': state.snapshotsOpen ? 'true' : 'false', onClick: function () { if (actions.current.toggleSnapshots) actions.current.toggleSnapshots() }, style: actionBtn }, state.snapshotsOpen ? t2('收起快照', 'Hide snapshots') : t2('快照', 'Snapshots')),
@@ -576,6 +738,27 @@ window.__ModuleLoader__.load({
         m2 && m2.policy.editEnabled && m2.policy.requireConfirmation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.18))', flex: '0 0 auto' } },
           h('span', { style: { opacity: 0.7 } }, t2('可撤销修改的确认策略：', 'Confirmation policy for reversible edits: ')),
           h('button', { type: 'button', 'data-geolibre-action': 'auto-apply', 'aria-pressed': m2.policy.autoApplyUndoable ? 'true' : 'false', disabled: busy, onClick: function () { if (actions.current.toggleAutoApply) actions.current.toggleAutoApply() }, style: Object.assign({}, actionBtn, { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))' }) }, m2.policy.autoApplyUndoable ? t2('本会话自动应用：开', 'Session auto-apply: on') : t2('本会话自动应用：关（默认确认）', 'Session auto-apply: off (confirm by default)'))
+        ) : null,
+        m2 && m2.policy.allowNativeAiDelegation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.18))', flex: '0 0 auto' } },
+          h('button', { type: 'button', 'data-geolibre-action': 'delegation-consent', 'aria-pressed': m2.policy.sessionDelegationAllowed ? 'true' : 'false', disabled: busy || state.m2Busy === 'setDelegationConsent', onClick: function () { if (actions.current.runM2Action) actions.current.runM2Action('setDelegationConsent', { allowDelegation: !m2.policy.sessionDelegationAllowed }) }, style: actionBtn }, m2.policy.sessionDelegationAllowed ? t2('原生助手委派（本会话）：开 — 使用 GeoLibre 自己的模型与额度', 'Native assistant delegation (this session): on — uses GeoLibre\'s own model and quota') : t2('原生助手委派（本会话）：关（默认）', 'Native assistant delegation (this session): off (default)')),
+          h('span', { style: { opacity: 0.65 } }, t2('打开即确认使用 GeoLibre 自己的模型与额度；代码执行确认仍只在 GeoLibre 界面由你作出，DSH 不能代批。', 'Switching on confirms use of GeoLibre\'s own model and quota; code-execution confirmations stay in the GeoLibre UI and can never be approved by DSH.'))
+        ) : null,
+        m2 && writerMode !== 'dsh' ? h('div', { role: 'status', 'data-geolibre-writer-lock': 'm3', style: panelStyle },
+          h('div', { style: { fontWeight: 600 } }, writerMode === 'native-assistant' ? t2('写锁：GeoLibre 原生助手接管中', 'Writer lock: the GeoLibre native assistant owns the map') : t2('写锁：DSH 委派任务草稿中', 'Writer lock: delegated draft task in progress')),
+          h('div', { style: { opacity: 0.85 } }, t2('DSH 的文档变更会被拒绝（E_WRITER_LOCKED），只读、查询、渲染仍可用。', 'DSH document changes are refused with E_WRITER_LOCKED; reads, queries and renders still work.')),
+          h('div', { style: { opacity: 0.85, marginTop: 2 } }, writerMode === 'native-assistant' ? t2('请在下方 GeoLibre 面板关闭原生助手（✕）以交还写权；之后 DSH 必须重读 docRevision。', 'Close the native assistant (✕) in the GeoLibre panel below to return write ownership; DSH must then re-read docRevision.') : t2('请在 GeoLibre 原生助手中按发送并等待完成；也可以点“取消委派”还原草稿前内容。', 'Press Send in the GeoLibre native assistant and wait; or use Cancel delegation to restore the pre-draft content.')),
+          m2.assistant && m2.assistant.awaitingCodeApproval ? h('div', { style: { marginTop: 2, fontWeight: 600 } }, t2('等待你在 GeoLibre 界面确认代码执行（DSH 不能代批）。', 'Waiting for YOU to decide a code-execution confirmation in GeoLibre (DSH cannot approve it).')) : null
+        ) : null,
+        deleg ? h('div', { role: 'region', 'aria-label': t2('委派任务', 'Delegation task'), 'data-geolibre-delegation': 'm3', style: panelStyle },
+          h('div', { style: { fontWeight: 600, marginBottom: 2 } }, t2('委派任务 ', 'Delegation ') + String(deleg.taskId) + ' · ' + String(deleg.status) + (deleg.status === 'review' ? t2(' — 结果待审查', ' — draft ready for review') : (deleg.status === 'staged' ? t2(' — 已放入 GeoLibre 助手输入框，等待你按发送', ' — prompt staged in the GeoLibre assistant composer; press Send there') : ''))),
+          h('div', { style: { whiteSpace: 'pre-wrap', opacity: 0.9 } }, String(deleg.goal || '').slice(0, 300)),
+          h('div', { style: { opacity: 0.75, marginTop: 2 } }, t2('预算 ', 'Budget ') + String(deleg.budget && deleg.budget.maxSeconds) + t2(' 秒 · 剩余约 ', ' s · remaining ~') + String(Math.max(0, Math.round((deleg.remainingMs || 0) / 1000))) + t2(' 秒 · 基线修订 ', ' s · baseRevision ') + String(deleg.baseRevision) + (deleg.running ? t2(' · 原生助手运行中…', ' · native assistant running…') : '')),
+          deleg.awaitingCodeApproval ? h('div', { style: { color: '#c99a2e', marginTop: 2 } }, t2('原生助手正在等待你在 GeoLibre 中确认代码执行。', 'The native assistant is waiting for your code-execution decision in GeoLibre.')) : null,
+          deleg.diffSummary && deleg.diffSummary.summary ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '4px 0', maxHeight: 110, overflow: 'auto', font: 'inherit' } }, String(deleg.diffSummary.summary)) : null,
+          deleg.status === 'staged' || deleg.status === 'running' ? h('div', { style: { display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap' } },
+            h('button', { type: 'button', 'data-geolibre-action': 'delegation-cancel', disabled: busy, onClick: function () { if (actions.current.runM2Action) actions.current.runM2Action('cancelDelegation', { taskId: deleg.taskId }) }, style: actionBtn }, t2('取消委派', 'Cancel delegation')),
+            h('button', { type: 'button', 'data-geolibre-action': 'delegation-complete', disabled: busy, title: t2('手动收尾：把当前草稿（例如你手动修改后的地图，或原生助手运行结束但未自动收尾）生成待审查提案。', 'Manual completion: turn the current draft (e.g. after your own edits, or when a native run ended without a state event) into a review proposal.'), onClick: function () { if (actions.current.runM2Action) actions.current.runM2Action('completeDelegation', { taskId: deleg.taskId }) }, style: actionBtn }, t2('完成委派（手动收尾）', 'Complete delegation (manual)')),
+            h('span', { style: { opacity: 0.7 } }, t2('取消会停止原生助手运行并还原委派前内容。', 'Cancel stops the run and restores the pre-delegation content.'))) : null
         ) : null,
         preview ? h('div', { role: 'region', 'aria-label': t2('变更预览', 'Change preview'), 'data-geolibre-preview': 'm2', style: panelStyle },
           h('div', { style: { fontWeight: 600, marginBottom: 4 } }, t2('预览中：', 'Previewing: ') + String(preview.label || '') + ' · ' + t2('基础修订 ', 'baseRevision ') + preview.baseRevision),
@@ -599,18 +782,50 @@ window.__ModuleLoader__.load({
         }),
         state.m2Note ? h('div', { role: 'status', 'data-geolibre-m2-note': 'm2', style: { padding: '3px 10px', fontSize: 11, opacity: 0.85, flex: '0 0 auto' } }, state.m2Note) : null,
         state.handoffPhase !== 'idle'
-          ? h('div', { role: 'region', 'aria-label': t2('交给 DSH', 'Send to DSH'), style: panelStyle },
+          ? h('div', { role: 'region', 'aria-label': t2('交给 DSH', 'Send to DSH'), 'data-geolibre-handoff': 'm3', style: panelStyle },
               h('div', { style: { fontWeight: 600, marginBottom: 4 } },
-                state.handoffPhase === 'loading' ? '正在准备上下文…' : state.handoffPhase === 'preview' ? t2('确认发送给 DSH 当前会话？', 'Send to the current DSH session?') : state.handoffPhase === 'sending' ? '正在发送…' : state.handoffPhase === 'sent' ? '已交给 DSH' : '发送失败'),
-              state.handoffText ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '4px 0', maxHeight: 150, overflow: 'auto', font: 'inherit' } }, state.handoffText) : null,
+                state.handoffPhase === 'loading' ? t2('正在准备上下文…', 'Preparing context…') : state.handoffPhase === 'preview' ? t2('发送给 DSH 当前会话（可编辑摘要）', 'Send to the current DSH session (editable summary)') : state.handoffPhase === 'sending' ? t2('正在发送…', 'Sending…') : state.handoffPhase === 'sent' ? t2('已交给 DSH', 'Sent to DSH') : t2('发送失败', 'Send failed')),
               state.handoffError ? h('div', { role: 'alert', style: { color: '#cc3a3a' } }, state.handoffError) : null,
-              state.handoffPhase === 'preview'
-                ? h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
-                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-confirm', onClick: function () { if (actions.current.confirmHandoff) actions.current.confirmHandoff() }, style: actionBtn }, t2('确认发送', 'Send')),
-                    h('button', { type: 'button', 'data-geolibre-action': 'handoff-cancel', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('取消', 'Cancel')))
-                : (state.handoffPhase === 'sent' || state.handoffPhase === 'error'
-                    ? h('button', { type: 'button', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('关闭', 'Close'))
-                    : null)
+              state.handoffPhase === 'preview' ? h('div', { 'data-geolibre-handoff-options': 'm3' },
+                state.handoffCounts ? h('div', { style: { opacity: 0.8, marginBottom: 4 } }, t2('将发送：', 'Will send: ') + String(state.handoffCounts.layers) + t2(' 个图层 · ', ' layer(s) · ') + String(state.handoffCounts.fields) + t2(' 个字段 · ', ' field(s) · ') + String(state.handoffCounts.rows) + t2(' 条属性行 · ', ' attribute row(s) · ') + String(state.handoffCounts.chars) + t2(' 字符；仅白名单字段的有界抽样。', ' chars; bounded sample of whitelisted fields only.')) : null,
+                state.handoffWarnings && state.handoffWarnings.length ? h('div', { style: { color: '#c99a2e' } }, state.handoffWarnings.join('；')) : null,
+                state.handoffCatalog ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, margin: '4px 0' } },
+                  state.handoffCatalog.layers.map(function (l) {
+                    var opts = state.handoffOptions || { layerIds: [], fields: {} }
+                    var checked = opts.layerIds.indexOf(l.id) >= 0
+                    var picked = opts.fields && Array.isArray(opts.fields[l.id]) ? opts.fields[l.id] : []
+                    return h('div', { key: l.id, style: { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.2))', borderRadius: 4, padding: '2px 4px' } },
+                      h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+                        h('input', { type: 'checkbox', checked: checked, disabled: state.handoffBusy, onChange: function () { if (actions.current.toggleHandoffLayer) actions.current.toggleHandoffLayer(l.id) } }),
+                        h('span', null, '[' + l.id + '] ' + l.name + ' · ' + l.type + ' · ' + l.featureCount + t2(' 条要素', ' features'))),
+                      checked && l.fields && l.fields.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginLeft: 16 } },
+                        l.fields.map(function (f) {
+                          return h('label', { key: f, style: { display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11 } },
+                            h('input', { type: 'checkbox', checked: picked.indexOf(f) >= 0, disabled: state.handoffBusy, onChange: function () { if (actions.current.toggleHandoffField) actions.current.toggleHandoffField(l.id, f) } }),
+                            h('span', null, f))
+                        })) : (checked ? h('div', { style: { opacity: 0.6, marginLeft: 16 } }, t2('该图层没有可预览的属性字段。', 'No previewable attribute fields in this layer.')) : null))
+                  })) : null,
+                state.handoffOptions ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '4px 0' } },
+                  h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, t2('每层属性行上限：', 'Attribute row limit per layer: '),
+                    h('select', { value: String(state.handoffOptions.attributeLimit), disabled: state.handoffBusy, onChange: function (e) { if (actions.current.setHandoffLimit) actions.current.setHandoffLimit(e.target.value) } },
+                      [0, 1, 2, 3, 5, 10, 20].map(function (n) { return h('option', { key: n, value: String(n) }, String(n)) }))),
+                  h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+                    h('input', { type: 'checkbox', checked: !!state.handoffOptions.includeScreenshot, disabled: state.handoffBusy, onChange: function () { if (actions.current.toggleHandoffScreenshot) actions.current.toggleHandoffScreenshot() } }),
+                    t2('附带地图截图', 'Attach map screenshot'),
+                    state.handoffPack && state.handoffPack.screenshot && state.handoffPack.screenshot.attached ? ' (' + String(state.handoffPack.screenshot.width || '?') + '×' + String(state.handoffPack.screenshot.height || '?') + ')' : '')) : null,
+                state.handoffBusy ? h('div', { role: 'status', style: { opacity: 0.75 } }, t2('正在按所选内容重建预览…', 'Rebuilding the preview for your selection…')) : null,
+                state.handoffText ? h('pre', { 'data-geolibre-handoff-text': 'm3', style: { whiteSpace: 'pre-wrap', margin: '4px 0', maxHeight: 160, overflow: 'auto', font: 'inherit' } }, state.handoffText) : null,
+                h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                  h('button', { type: 'button', 'data-geolibre-action': 'handoff-confirm', disabled: state.handoffBusy || !state.handoffPreviewId, onClick: function () { if (actions.current.confirmHandoff) actions.current.confirmHandoff() }, style: Object.assign({}, actionBtn, { opacity: (state.handoffBusy || !state.handoffPreviewId) ? 0.45 : 1 }) }, t2('确认发送', 'Send')),
+                  h('button', { type: 'button', 'data-geolibre-action': 'handoff-cancel', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('取消', 'Cancel')))
+              ) : null,
+              state.handoffPhase === 'sent' || state.handoffPhase === 'error'
+                ? h('div', null,
+                    state.handoffText ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '4px 0', font: 'inherit' } }, state.handoffText) : null,
+                    h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                      state.handoffPhase === 'error' ? h('button', { type: 'button', 'data-geolibre-action': 'handoff-retry', onClick: function () { if (actions.current.previewHandoff) actions.current.previewHandoff() }, style: actionBtn }, t2('重新预览', 'Preview again')) : null,
+                      h('button', { type: 'button', onClick: function () { if (actions.current.cancelHandoff) actions.current.cancelHandoff() }, style: actionBtn }, t2('关闭', 'Close'))))
+                : null
             )
           : null,
         state.saveMessage ? h('div', { role: 'status', style: { padding: '4px 10px', fontSize: 12, color: state.saveState === 'error' ? '#cc3a3a' : 'inherit' } }, state.saveMessage) : null,
@@ -658,17 +873,7 @@ window.__ModuleLoader__.load({
               var tail = e.summary ? '  ' + String(e.summary) : (e.path ? '  ' + String(e.path) : (e.sql ? '  ' + String(e.sql) : ''))
               return h('div', { key: 'a' + i, style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t + '  ' + String(e.actor || 'system') + '  ' + String(e.action || '') + revs + (e.ok === false ? '  ✗ ' + String(e.code || '') : '') + tail)
             }))) : null,
-        state.origin
-          ? h('iframe', {
-              key: frameKey,
-              ref: iframeRef,
-              title: 'GeoLibre 地图工作台',
-              src: state.origin + '/?loading=true&embed=1&locale=' + encodeURIComponent(state.locale || 'zh') + '&theme=' + (state.scheme === 'dark' ? 'dark' : 'light'),
-              'data-geolibre-frame': 'm0',
-              style: { flex: '1 1 auto', width: '100%', minHeight: 260, border: '0', display: 'block', background: '#fff' },
-              allow: 'fullscreen; geolocation',
-            })
-          : h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', opacity: 0.7, fontSize: 13 } }, '正在准备 GeoLibre 工作台…')
+        )
       )
     }
 
