@@ -605,7 +605,9 @@ test('client.js does not reset the connected phase when a duplicate GeoLibre rea
   // project load + channel handshake; an unconditional phase reset used to show
   // "GeoLibre 加载中…" forever while status/tools were actually connected.
   const client = readText('client.js')
-  const readyBlock = client.match(/if \(msg\.type === 'ready'\) \{([\s\S]*?)return\n\s*\}/)
+  // A Windows checkout may use CRLF line endings (core.autocrlf=true in CI), so
+  // the block terminator must accept both LF and CRLF.
+  const readyBlock = client.match(/if \(msg\.type === 'ready'\) \{([\s\S]*?)return\r?\n\s*\}/)
   assert.ok(readyBlock, 'client.js should still handle the v2 ready message')
   assert.match(readyBlock[1], /if \(!started\)\s*set\(\{ phase: 'iframe-loading'/, 'the loading phase must only be set before startProject has started')
   assert.match(readyBlock[1], /startProject\(\)/)
