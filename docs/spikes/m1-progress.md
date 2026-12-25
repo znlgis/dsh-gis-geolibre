@@ -147,3 +147,4 @@
 - 期间为主张跟随做了加固：在 `ctx.on('theme/change', ...)` 之外加了 500ms 轮询 `ctx.theme.getTheme().active.colorScheme` 的兜底（防止 change 事件与快照提交竞争），dispose 时清理；`geolibre_status` 新增 `bodyDark` / `themeSource` / `themeSnapshotScheme` 诊断字段。
 - 重开工作台后诊断：`themeSource=system`、`bodyDark=false`、`themeSnapshotScheme=light`、`clientTheme=light`、`iframeSrc=…&theme=light`（此时 DSH 偏好为跟随系统-浅色）。用户已确认切换时 GeoLibre 会跟随，本轮以此为准记录为通过；我自己的自动化观察只看到跟随系统浅色的静态快照，未能独立复现切换瞬间。
 - 待提交：轮询兜底 + 新增诊断字段 + 本轮记录。
+- 用户再次澄清：“地图的底色一直是深色是正常的”——地图画布底色恒暗是 GeoLibre 的底图设计，不是 UI 主题没跟随。此前我把深色地图画布当成“GeoLibre 仍是深色”的判断作废。当前快照（DSH themeSource=system、light）下 clientTheme=light、iframeSrc 含 theme=light；主题跟随按用户确认记为通过。
