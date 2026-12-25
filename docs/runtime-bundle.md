@@ -125,3 +125,21 @@ must include both patches above for the M3 native-assistant bridge.
 - `tests/host-m2.test.mjs`, `tests/regressions.test.mjs` — runtime path traversal,
   symlink/junction escape rejection and Range/HEAD behaviour remain covered with
   explicit `runtimeDir` overrides.
+- Live DSH Desktop install (v0.0.8, profile upgraded from the 0.0.7 tarball to
+  this local checkout via `plugin_manager` remove_bundle + install_bundle): with
+  no `geolibre-workbench` config entry at all, the GeoLibre workbench tab opened
+  the bundled runtime (`runtimeSource:'bundled'`,
+  `runtimeDir: <profile>/node_modules/@dsh-gis/dsh-gis-geolibre/runtime/geolibre`),
+  `geolibre_probe` returned `ok:true` with the sample `cities` layer and a
+  screenshot, `geolibre_status` reported `assistant.supported:true` (patch 0002)
+  and `docRevision:1 / savedRevision:1`, and the tab no longer showed the old
+  "GeoLibre 构建目录为空" hint. Screenshot:
+  `docs/evidence/geolibre-3.15.0-dsh-workbench-live.webp`. The desktop page's
+  origin is `dsh-app://app`; the iframe's `event.origin` is its own loopback
+  origin (`http://127.0.0.1:<port>`).
+- Known limit observed live: with DSH's display scaling, `geolibre_probe` /
+  `geolibre_render` PNGs are captured at the map canvas's backing-store size
+  (e.g. 1063×914) while the on-screen iframe is scaled by CSS, so the exported
+  image can show white margins around a small globe even though the live
+  workbench fills its panel. This is an upstream capture-size behaviour in
+  GeoLibre 3.15.0, not a runtime loading failure.
