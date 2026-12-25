@@ -599,3 +599,17 @@ test('client apply still registers slots and the tab type when locale/theme serv
   assert.deepEqual(runtime.headChildren, [])
   assert.equal(state.tabDisposals, 1)
 })
+
+test('client.js does not reset the connected phase when a duplicate GeoLibre ready arrives', () => {
+  // GeoLibre broadcasts ready at both v2 and v1. The later one can land after the
+  // project load + channel handshake; an unconditional phase reset used to show
+  // "GeoLibre 加载中…" forever while status/tools were actually connected.
+  const client = readText('client.js')
+  const readyBlock = client.match(/if \(msg\.type === 'ready'\) \{([\s\S]*?)return\n\s*\}/)
+  assert.ok(readyBlock, 'client.js should still handle the v2 ready message')
+  assert.match(readyBlock[1], /if \(!started\)\s*set\(\{ phase: 'iframe-loading'/, 'the loading phase must only be set before startProject has started')
+  assert.match(readyBlock[1], /startProject\(\)/)
+  // `started` is still reset on loadProject failure so a later ready can retry.
+  assert.match(client, /started = true[\s\S]*?catch \(err\) \{[\s\S]*?started = false/)
+  assert.match(client, /case 'connected': return t2\('已连接 DSH'/)
+})

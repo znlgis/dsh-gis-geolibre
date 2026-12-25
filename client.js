@@ -426,7 +426,11 @@ window.__ModuleLoader__.load({
           }
           if (msg.type === 'ready') {
             lastMsg = 'ready v' + (msg.payload && msg.payload.version)
-            set({ phase: 'iframe-loading', detail: 'embed ' + lastMsg })
+            // GeoLibre sends a ready event at both v2 and v1. Once startProject()
+            // has run (it is guarded by `started`), a later ready must NOT reset the
+            // phase back to iframe-loading: after connected that would leave the
+            // status stuck on "GeoLibre 加载中…" forever with no way to recover.
+            if (!started) set({ phase: 'iframe-loading', detail: 'embed ' + lastMsg })
             startProject()
             return
           }
