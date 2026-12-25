@@ -169,7 +169,7 @@ test('scripts.test runs the node:test files present in tests/', () => {
 test('package files whitelist covers every runtime asset and each pattern resolves', () => {
   const pkg = readJson('package.json')
   assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0)
-  for (const required of ['index.js', 'client.js', 'sql.js', 'm2.js', 'm3.js', 'skills/**', 'runtime/**', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'fixtures', 'README.md', 'LICENSE']) {
+  for (const required of ['index.js', 'client.js', 'sql.js', 'm2.js', 'm3.js', 'skills/**', 'runtime/**', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'fixtures', 'README.md', 'README.en.md', 'LICENSE']) {
     assert.ok(pkg.files.includes(required), 'files should list ' + required)
   }
   // The packaged GeoLibre runtime is a real build, not an empty placeholder.
@@ -194,7 +194,7 @@ test('package files whitelist covers every runtime asset and each pattern resolv
   for (const rel of [
     'index.js', 'client.js', 'sql.js', 'm2.js', 'm3.js', 'cordis.patch.yml', 'icon.svg',
     'locale/en.json', 'locale/zh.json', 'fixtures/sample.geolibre', 'fixtures/population-density.geolibre',
-    'skills/geolibre-workbench/SKILL.md', 'README.md', 'LICENSE',
+    'skills/geolibre-workbench/SKILL.md', 'README.md', 'README.en.md', 'LICENSE',
   ]) {
     assert.ok(exists(rel), rel + ' should exist')
     assert.ok(isPackagedBy(pkg.files, rel), rel + ' must be included by the npm files whitelist')
@@ -613,3 +613,31 @@ test('client.js does not reset the connected phase when a duplicate GeoLibre rea
   assert.match(client, /started = true[\s\S]*?catch \(err\) \{[\s\S]*?started = false/)
   assert.match(client, /case 'connected': return t2\('已连接 DSH'/)
 })
+test('README is Chinese by default with a mirrored English translation and valid local links', () => {
+  const zh = readText('README.md')
+  const en = readText('README.en.md')
+  // The default entry is Simplified Chinese and links to the English version (and back).
+  assert.ok(zh.startsWith('**简体中文** | [English](README.en.md)'), 'README.md should start with the language switcher, Chinese first')
+  assert.ok(en.startsWith('[简体中文](README.md) | **English**'), 'README.en.md should start with the language switcher, English current')
+  assert.match(zh, /[\u4e00-\u9fff]{20,}/)
+  for (const text of [zh, en]) {
+    // Every documented tool must be mentioned in both languages.
+    for (const tool of ['geolibre_probe', 'geolibre_status', 'geolibre_view', 'geolibre_render', 'geolibre_query', 'geolibre_change', 'geolibre_project', 'geolibre_ai']) {
+      assert.ok(text.includes('`' + tool + '`'), 'README should mention ' + tool)
+    }
+    assert.ok(text.includes('runtimeDir'))
+    assert.ok(text.includes('geolibre-0001-embed-origin-dsh-desktop.patch'))
+    assert.ok(text.includes('geolibre-0002-assistant-embed-bridge.patch'))
+    // No broken relative links or images: the target must exist in the repository.
+    const targets = [...text.matchAll(/\]\((?:<)?([^)\s>]+)(?:>)?\)/g)].map((m) => m[1])
+      .filter((t) => !/^(https?:|mailto:|#)/.test(t))
+    assert.ok(targets.length > 10, 'README should carry working cross-links')
+    for (const target of targets) {
+      const rel = target.split('#')[0]
+      assert.ok(exists(rel), 'README link target is missing: ' + rel)
+    }
+    // Code fences must be balanced for GitHub rendering.
+    assert.equal((text.match(/^```/gm) || []).length % 2, 0, 'code fences must be balanced')
+  }
+})
+
