@@ -1,0 +1,1 @@
+var e="geolibre.desktopSettings",E="geolibre.lastBasemap",a="geolibre.lastBasemap.chosenRegional",S="geolibre.lastRenderer",_="geolibre.updateDismissedVersion",r="geolibre.lastUpdateCheck",s="geolibre.startupProjectSnapshots",A="geolibre.credentialStorageMode";export{S as a,r as c,E as i,a as n,s as o,e as r,_ as s,A as t};

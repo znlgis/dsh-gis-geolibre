@@ -448,7 +448,7 @@ window.__ModuleLoader__.load({
             origin = config.origin
             set({ origin, detail: 'host ' + origin, phase: 'iframe-loading' })
             setFrameKey(k => k + 1)
-            if (!config.runtimePresent) set({ error: 'GeoLibre 构建目录为空：请先构建并配置 runtimeDir' })
+            if (!config.runtimePresent) set({ error: '内置 GeoLibre 运行时缺失：请重新安装或更新本插件' })
           } catch (err) {
             set({ phase: 'error', error: 'config: ' + String((err && err.message) || err) })
           }

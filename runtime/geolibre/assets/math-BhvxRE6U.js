@@ -1,0 +1,1 @@
+var h=Object.defineProperty,o=(t,a)=>h(t,"name",{value:a,configurable:!0});function e(t,a){return t.width===a.width&&t.height===a.height&&t.top===a.top&&t.right===a.right&&t.bottom===a.bottom&&t.left===a.left}o(e,"rectEquals");function i(t,[a,n]){return Math.min(n,Math.max(a,t))}o(i,"clamp");export{i as t};

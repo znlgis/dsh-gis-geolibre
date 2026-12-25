@@ -1,0 +1,1 @@
+import{o as a}from"./rolldown-runtime-5tRUasCf.js";import{t}from"./react-Bm_Do6xB.js";var r=(0,a(t()).createContext)(),c=class{constructor(){this.usedNamespaces={}}addUsedNamespaces(s){s.forEach(e=>{this.usedNamespaces[e]||(this.usedNamespaces[e]=!0)})}getUsedNamespaces(){return Object.keys(this.usedNamespaces)}};export{c as n,r as t};

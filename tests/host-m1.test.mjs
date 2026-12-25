@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { createHost, toolExec, fakePng, pngDataUrl, clone, FIXTURE_SAMPLE } from './helpers/harness.mjs'
 
 const exec = (sessionId = 's1', extra) => toolExec(sessionId, extra)
@@ -45,13 +46,16 @@ test('config reports deterministic metadata and grants serve sample projects wit
   const host = await createHost(t)
   const status = await host.api('GET', '/geolibre-m0/status')
   assert.equal(status.status, 200)
-  assert.equal(status.json.diagnostics.runtimePresent, false)
+  assert.equal(status.json.diagnostics.runtimePresent, true)
+  assert.equal(status.json.diagnostics.runtimeSource, 'bundled')
   assert.equal(status.json.grants, 0)
   assert.equal(status.json.connections.length, 0)
   const cfg = await host.api('GET', '/geolibre-m0/config')
   assert.equal(cfg.status, 200)
   assert.equal(cfg.json.embedProtocol, 2)
-  assert.equal(cfg.json.runtimePresent, false)
+  assert.equal(cfg.json.runtimePresent, true)
+  assert.equal(cfg.json.runtimeSource, 'bundled')
+  assert.equal(cfg.json.runtimeDir, fileURLToPath(new URL('../runtime/geolibre', import.meta.url)))
   assert.equal(cfg.json.dshOrigin, 'http://127.0.0.1:50927')
   assert.match(cfg.json.projectUrl, /^http:\/\/127\.0\.0\.1:\d+\/r\/[0-9a-f]+\/sample\.geolibre$/)
   const full = await fetch(cfg.json.projectUrl)
@@ -123,10 +127,47 @@ test('embedded GeoLibre runtime serves only files inside runtimeDir with CSP and
   assert.equal((await rawGet(origin, '/%E0%A4%A')).status, 400)
   const status = await host.api('GET', '/geolibre-m0/status')
   assert.equal(status.json.diagnostics.runtimePresent, true)
-  const noRuntime = await createHost(t)
-  const cold = await rawGet((await noRuntime.api('GET', '/geolibre-m0/config')).json.origin, '/')
+})
+
+test('a fresh install serves the bundled GeoLibre runtime with no runtimeDir configuration', async (t) => {
+  const host = await createHost(t)
+  const cfg = await host.api('GET', '/geolibre-m0/config')
+  assert.equal(cfg.json.runtimePresent, true)
+  assert.equal(cfg.json.runtimeSource, 'bundled')
+  const index = await rawGet(cfg.json.origin, '/')
+  assert.equal(index.status, 200)
+  assert.match(index.headers['content-type'], /text\/html/)
+  assert.match(index.headers['content-security-policy'], /frame-ancestors/)
+  const html = index.body.toString()
+  assert.match(html, /<div id="root">/)
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
+  assert.ok(assets.some((a) => a.endsWith('.js')), 'index.html should reference a built JS bundle')
+  for (const asset of assets.slice(0, 4)) {
+    const res = await rawGet(cfg.json.origin, asset)
+    assert.equal(res.status, 200, asset + ' should be served from the bundled runtime')
+    assert.ok(res.body.length > 0, asset + ' should not be empty')
+  }
+  // An empty runtimeDir keeps using the bundled runtime (legacy profile config).
+  const empty = await createHost(t, { runtimeDir: '' })
+  const emptyCfg = await empty.api('GET', '/geolibre-m0/config')
+  assert.equal(emptyCfg.json.runtimeSource, 'bundled')
+  assert.equal(emptyCfg.json.runtimePresent, true)
+})
+
+test('a missing runtime explains how to recover instead of asking for runtimeDir', async (t) => {
+  const host = await createHost(t)
+  const missingDir = path.join(host.tmp, 'no-such-runtime')
+  const noRuntime = await createHost(t, { runtimeDir: missingDir })
+  const cfg = await noRuntime.api('GET', '/geolibre-m0/config')
+  assert.equal(cfg.json.runtimePresent, false)
+  assert.equal(cfg.json.runtimeSource, 'configured')
+  assert.equal(cfg.json.runtimeDir, missingDir)
+  const cold = await rawGet(cfg.json.origin, '/')
   assert.equal(cold.status, 503)
-  assert.match(cold.body.toString(), /runtimeDir is not configured/)
+  assert.match(cold.body.toString(), /missing index\.html/)
+  assert.doesNotMatch(cold.body.toString(), /runtimeDir is not configured/)
+  // The recovered state is reported by the default host in the same process.
+  assert.equal((await host.api('GET', '/geolibre-m0/config')).json.runtimePresent, true)
 })
 
 test('SSE channel requires a session id and announces hello after config is available', async (t) => {

@@ -1,0 +1,1 @@
+import{X as e}from"./builtin-plugin-metadata-DcqIjabc.js";import{n as o,r,t as s}from"./maplibre-reverse-geocode-IdrZoMlq.js";export{e as REVERSE_GEOCODE_PLUGIN_ID,s as maplibreReverseGeocodePlugin,o as restoreReverseGeocode,r as setReverseGeocodeLabels};

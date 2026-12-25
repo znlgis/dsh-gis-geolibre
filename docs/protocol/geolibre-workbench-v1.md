@@ -64,10 +64,11 @@
 
 插件 `config` 示例（位于 profile 的 `cordis.patch.yml` 中 `geolibre-workbench` 项的 `config:` 下）：
 
+GeoLibre 运行时已随插件打包（`runtime/geolibre`，由上游稳定版 v3.15.0 + `docs/patches/` 构建），默认无需任何 GeoLibre 配置；`runtimeDir` 可选，仅用于开发时覆盖为外部构建。
+
 ```yaml
 - id: geolibre-workbench
   config:
-    runtimeDir: 'D:/self/code/GeoLibre/apps/geolibre-desktop/dist'
     workspaceRoots: ['D:/self/code/dsh-gis-geolibre']
     dataDir: 'C:/Users/<user>/.dsh/geolibre-workbench'
     history:
@@ -146,12 +147,12 @@
 
 ### 10.1 原生助手桥接（最小 GeoLibre 补丁）
 
-`docs/patches/geolibre-0002-assistant-embed-bridge.patch`（2 文件 +96/−1）为 GeoLibre 的 `useEmbedBridge` / `AssistantPanel` 增加：
+`docs/patches/geolibre-0002-assistant-embed-bridge.patch`（基于上游 v3.15.0，2 文件 +96/−1）为 GeoLibre 的 `useEmbedBridge` / `AssistantPanel` 增加：
 
 - iframe → host：`{type:'geolibre:assistant-state', open:boolean, running:boolean, awaitingCodeApproval:boolean}`（仅 UI 状态；不含提示词、回复、模型配置、凭据）。Client 校验 origin/source 后 `POST /geolibre-m1/m3/assistant-state {sessionId, clientId, state}`；Host 在连接锁内 `applyAssistantState` 并写审计/模式。
 - host → iframe：`{type:'geolibre:assistant-request', prompt}` → `requestAssistantPrompt(prompt)` + `setAssistantOpen(true)`（放入 composer 草稿，**不发送**）；`{type:'geolibre:assistant-cancel'}` → AssistantPanel 的 cancelRun（同 Stop，拒绝待决代码确认）；`{type:'geolibre:assistant-close'}` → `setAssistantOpen(false)`。
 - iframe 内 `AssistantPanel` 的 `running` / codeQueue 变化派发 `geolibre:assistant-status`（含 open:true）供 bridge 转发；store 的 `ui.assistantOpen` 变化也会上报（关闭为 open:false, running:false, awaitingCodeApproval:false）。**因为 embed host channel 全进程共享，bridge 收到任一 host 消息（通过 origin/source 校验后）就幂等上报一次当前状态**，不依赖握手边沿。
-- GeoLibre dist 重新构建后 `assistant.supported` 才为 true。旧构建没有该事件时 Host 的 `assistant.supported:false`（降级：无写锁，其它工具照常）。
+- 插件内置的 GeoLibre 运行时（v3.15.0，已含该补丁）安装后 `assistant.supported` 即为 true。只有用 `runtimeDir` 覆盖成不带该补丁的旧/外部构建时，Host 才是 `assistant.supported:false`（降级：无写锁，其它工具照常）。
 
 ### 10.2 写者模式
 

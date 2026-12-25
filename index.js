@@ -29,6 +29,10 @@ export const inject = ['webServer', 'tools', 'attachments', 'agents']
 
 
 const DEFAULT_PROJECT = fileURLToPath(new URL('./fixtures/sample.geolibre', import.meta.url))
+// GeoLibre is shipped inside this package (runtime/geolibre), built from the
+// latest upstream stable release and the patches in docs/patches. Installing
+// the plugin is all a user needs; no external GeoLibre checkout is required.
+const BUNDLED_RUNTIME_DIR = fileURLToPath(new URL('./runtime/geolibre', import.meta.url))
 const GRANT_TTL_MS = 15 * 60 * 1000
 const MAX_BODY_BYTES = 64 * 1024 * 1024
 
@@ -126,12 +130,17 @@ export async function apply(ctx, config = {}) {
   const port = ctx.webServer?.port
   const proto = ctx.webServer?.protocol ?? 'http:'
   const dshOrigin = String(cfg.dshOrigin || (port ? proto + '//127.0.0.1:' + port : 'http://127.0.0.1:50927')).replace(/\/+$/, '')
-  const runtimeDir = cfg.runtimeDir ? path.resolve(String(cfg.runtimeDir)) : null
-  const indexHtml = runtimeDir ? path.join(runtimeDir, 'index.html') : null
-  const runtimeAvailable = () => (indexHtml ? stat(indexHtml).then(() => true, () => false) : Promise.resolve(false))
+  // `runtimeDir` is an optional override for development against an external
+  // GeoLibre build. Unset or empty means the runtime bundled with this package.
+  const customRuntimeDir = typeof cfg.runtimeDir === 'string' && cfg.runtimeDir.trim() ? cfg.runtimeDir.trim() : null
+  const runtimeDir = customRuntimeDir ? path.resolve(customRuntimeDir) : BUNDLED_RUNTIME_DIR
+  const runtimeSource = customRuntimeDir ? 'configured' : 'bundled'
+  const indexHtml = path.join(runtimeDir, 'index.html')
+  const runtimeAvailable = () => stat(indexHtml).then(info => info.isFile(), () => false)
   const diagnostics = {
     dshOrigin,
     runtimeDir,
+    runtimeSource,
     projectFile: cfg.projectFile,
     startedAt: new Date().toISOString(),
   }
@@ -324,9 +333,11 @@ export async function apply(ctx, config = {}) {
   }
 
   async function serveStatic(req, res, pathname) {
-    if (!runtimeDir) {
+    if (!(await runtimeAvailable())) {
       res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('GeoLibre runtimeDir is not configured. Build GeoLibre and set runtimeDir in cordis.patch.yml.')
+      res.end(runtimeSource === 'bundled'
+        ? 'GeoLibre runtime is missing from this installation. Reinstall or update @dsh-gis/dsh-gis-geolibre; the GeoLibre runtime ships bundled with the plugin.'
+        : 'The configured GeoLibre runtimeDir is missing index.html. Remove the runtimeDir override to use the bundled runtime, or point it at a valid GeoLibre build.')
       return
     }
     let decoded
@@ -793,6 +804,7 @@ export async function apply(ctx, config = {}) {
       projectUrl: grant.url,
       runtimePresent: await runtimeAvailable(),
       runtimeDir,
+      runtimeSource,
       embedProtocol: 2,
     })
   }

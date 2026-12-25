@@ -1,0 +1,1 @@
+var e="geolibre:assistant-prompt",i="geolibre:assistant-briefing",t=null,s=null;function a(n){t=n,window.dispatchEvent(new Event(e))}function r(){const n=t;return t=null,n}function o(n){s=n,window.dispatchEvent(new Event(i))}function u(){const n=s;return s=null,n}export{o as a,r as i,e as n,a as o,u as r,i as t};

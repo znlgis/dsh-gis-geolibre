@@ -1,0 +1,1 @@
+function e(t){if(!t)return null;const n=t.getMap?.();if(n)return n;const o=t.getMapboxMap?.();return o||null}function r(t){return e(t)??t?.getArcgisControlMap?.()??t?.getCesiumControlMap?.()??null}function u(t){return!!(t&&!e(t)&&!t.getArcgisView?.()&&t.getCesiumScene?.())}export{e as n,u as r,r as t};

@@ -1,0 +1,1 @@
+function r(t){return Object.fromEntries(Object.entries(t).map(([e,n])=>[e,{selected:n,type:"index"}]))}function c(t){let e=t;if(t&&typeof t=="object"){const n=t;if(n.type!=="index")return null;e=n.selected}return typeof e=="number"&&Number.isInteger(e)&&e>=0?e:null}export{c as n,r as t};

@@ -1,0 +1,10 @@
+import{_ as i}from"./array-utils-flat-Dw4mwYaA.js";import{t as n}from"./model-CHz4T7Rf.js";var d=`#version 300 es
+out vec4 transform_output;
+void main() {
+  transform_output = vec4(0);
+}`;function o(t){const{input:e,inputChannels:r,output:s}=t||{};if(!e)return d;if(!r)throw new Error("inputChannels");return`#version 300 es
+in ${c(r)} ${e};
+out vec4 ${s};
+void main() {
+  ${s} = ${h(e,r)};
+}`}function c(t){switch(t){case 1:return"float";case 2:return"vec2";case 3:return"vec3";case 4:return"vec4";default:throw new Error(`invalid channels: ${t}`)}}function h(t,e){switch(e){case 1:return`vec4(${t}, 0.0, 0.0, 1.0)`;case 2:return`vec4(${t}, 0.0, 1.0)`;case 3:return`vec4(${t}, 1.0)`;case 4:return t;default:throw new Error(`invalid channels: ${e}`)}}var m=35980,l=35981,v=class f{device;model;transformFeedback;static defaultProps={...n.defaultProps,feedbackBufferMode:"separate",outputs:void 0,feedbackBuffers:void 0};static isSupported(e){return e?.info?.type==="webgl"}constructor(e,r=f.defaultProps){if(!f.isSupported(e))throw new Error("BufferTransform not yet implemented on WebGPU");this.device=e,this.model=new n(this.device,{id:r.id||"buffer-transform-model",fs:r.fs||o(),topology:r.topology||"point-list",varyings:r.outputs||r.varyings,...r,bufferMode:r.bufferMode||(r.feedbackBufferMode==="interleaved"?m:l)}),this.transformFeedback=this.device.createTransformFeedback({layout:this.model.pipeline.shaderLayout,buffers:r.feedbackBuffers}),this.model.setTransformFeedback(this.transformFeedback)}destroy(){this.model&&this.model.destroy()}delete(){this.destroy()}run(e){e?.inputBuffers&&this.model.setAttributes(e.inputBuffers),e?.outputBuffers&&this.transformFeedback.setBuffers(e.outputBuffers);const r=this.device.beginRenderPass({discard:!0,...e});this.model.draw(r),r.end()}getBuffer(e){return this.transformFeedback.getBuffer(e)}readAsync(e){const r=this.getBuffer(e);if(!r)throw new Error("BufferTransform#getBuffer");if(r instanceof i)return r.readAsync();const{buffer:s,byteOffset:u=0,byteLength:a=s.byteLength}=r;return s.readAsync(u,a)}};export{o as n,v as t};

@@ -1,8 +1,42 @@
+diff --git a/apps/geolibre-desktop/src/hooks/embedHost.ts b/apps/geolibre-desktop/src/hooks/embedHost.ts
+index f8f55c6a..81114cb8 100644
+--- a/apps/geolibre-desktop/src/hooks/embedHost.ts
++++ b/apps/geolibre-desktop/src/hooks/embedHost.ts
+@@ -4,7 +4,7 @@
+ // (useCommandBridge) talk to the SAME host window and must apply the SAME trust
+ // rules, so the detection and origin handshake live here once.
+ 
+-import { EMBED_ORIGIN_WILDCARD, isEmbedOriginAllowed, readEmbedOrigins } from "../lib/embed-api";
++import { EMBED_ORIGIN_WILDCARD, isEmbedOriginAllowed, isPostMessageTarget, readEmbedOrigins } from "../lib/embed-api";
+ 
+ /**
+  * Detects whether the app is running inside the GeoLibre Jupyter/embed host.
+@@ -107,13 +107,17 @@ export function createEmbedHost(): EmbedHost {
+     get handshakeComplete() {
+       return handshakeComplete;
+     },
+-    targetOrigin: () => hostOrigin ?? "*",
++    // Custom-scheme origins (DSH Desktop's dsh-app://app) are valid senders but
++    // not valid postMessage targets; address that parent through the wildcard.
++    // The target is always window.parent, and its origin was allowlisted above.
++    targetOrigin: () => (hostOrigin && isPostMessageTarget(hostOrigin) ? hostOrigin : "*"),
+     broadcastTargets: () => {
+-      if (hostOrigin) return [hostOrigin];
++      if (hostOrigin) return [isPostMessageTarget(hostOrigin) ? hostOrigin : EMBED_ORIGIN_WILDCARD];
+       if (allowedOrigins.length === 0 || allowedOrigins.includes(EMBED_ORIGIN_WILDCARD)) {
+         return [EMBED_ORIGIN_WILDCARD];
+       }
+-      return allowedOrigins;
++      const targets = allowedOrigins.filter(isPostMessageTarget);
++      return targets.length > 0 ? targets : [EMBED_ORIGIN_WILDCARD];
+     },
+     note(event: MessageEvent): boolean {
+       if (event.source !== host) return false;
 diff --git a/apps/geolibre-desktop/src/lib/deployment-policy.ts b/apps/geolibre-desktop/src/lib/deployment-policy.ts
-index ac0496b8..2e5768c0 100644
+index 3edaa311..cf15516a 100644
 --- a/apps/geolibre-desktop/src/lib/deployment-policy.ts
 +++ b/apps/geolibre-desktop/src/lib/deployment-policy.ts
-@@ -129,7 +129,9 @@ type Result<T> = { value: T } | { error: string };
+@@ -123,7 +123,9 @@ type Result<T> = { value: T } | { error: string };
  
  const SHARE_URL = /^(off|https?:\/\/\S+)$/;
  const COLLAB_URL = /^wss?:\/\/\S+$/;
@@ -14,7 +48,7 @@ index ac0496b8..2e5768c0 100644
  /**
   * Same source as OVERPASS_URL_PATTERN in osm-downloader-api.ts and the schema.
 diff --git a/apps/geolibre-desktop/src/lib/embed-api.ts b/apps/geolibre-desktop/src/lib/embed-api.ts
-index 21e02a1a..e56206a1 100644
+index 21e02a1a..c6280fc0 100644
 --- a/apps/geolibre-desktop/src/lib/embed-api.ts
 +++ b/apps/geolibre-desktop/src/lib/embed-api.ts
 @@ -69,12 +69,15 @@ export function parseEmbedOrigins(raw: unknown): string[] {
@@ -36,11 +70,49 @@ index 21e02a1a..e56206a1 100644
      if (!origin || origin === "null") continue;
      if (!origins.includes(origin)) origins.push(origin);
    }
+@@ -213,14 +216,35 @@ export interface EmbedEvent {
+  * other frame that happens to share the allowlist. The wildcard collapses to
+  * `"*"` rather than enumerating, since that is what it means.
+  *
++ * Custom-scheme origins (DSH Desktop's allowlisted `dsh-app://app`) can be
++ * checked as a message sender but are not valid `postMessage` targets: the
++ * browser throws on them, which would abort the whole batch of outbound events.
++ * They are kept in the allowlist for inbound checks and never passed to
++ * `postMessage`; a custom-scheme host is addressed with the `"*"` wildcard
++ * (the target is still only `window.parent`).
++ *
+  * @param hostOrigin - The host's origin, learned from its first allowed
+  *   message; null until then.
+  * @param allowedOrigins - The configured allowlist.
+  */
+ export function embedEventTargets(hostOrigin: string | null, allowedOrigins: string[]): string[] {
+-  if (hostOrigin) return [hostOrigin];
++  if (hostOrigin) return [isPostMessageTarget(hostOrigin) ? hostOrigin : EMBED_ORIGIN_WILDCARD];
+   if (allowedOrigins.includes(EMBED_ORIGIN_WILDCARD)) return [EMBED_ORIGIN_WILDCARD];
+-  return allowedOrigins;
++  const targets = allowedOrigins.filter(isPostMessageTarget);
++  // A custom-scheme-only allowlist cannot be named as a postMessage target; the
++  // host is still window.parent, so fall back to the wildcard rather than throw.
++  return targets.length > 0 ? targets : allowedOrigins.length > 0 ? [EMBED_ORIGIN_WILDCARD] : [];
++}
++
++/** Only http(s) origins (and the wildcard) are valid `postMessage` targets. */
++export function isPostMessageTarget(origin: string): boolean {
++  if (origin === EMBED_ORIGIN_WILDCARD) return true;
++  try {
++    const url = new URL(origin);
++    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === origin;
++  } catch {
++    return false;
++  }
+ }
+ 
+ /**
 diff --git a/schema/deployment.schema.json b/schema/deployment.schema.json
-index fdd5452d..f579f3b1 100644
+index 2d5929fe..92cf99c2 100644
 --- a/schema/deployment.schema.json
 +++ b/schema/deployment.schema.json
-@@ -209,7 +209,7 @@
+@@ -198,7 +198,7 @@
            "type": "array",
            "items": {
              "type": "string",
@@ -50,11 +122,11 @@ index fdd5452d..f579f3b1 100644
            "uniqueItems": true,
            "description": "Origins allowed to drive a framed app; \"*\" for any."
 diff --git a/tests/embed-api.test.ts b/tests/embed-api.test.ts
-index c43ce181..f7c9178a 100644
+index c43ce181..fc8d4524 100644
 --- a/tests/embed-api.test.ts
 +++ b/tests/embed-api.test.ts
-@@ -92,6 +92,16 @@ describe("parseEmbedOrigins", () => {
-     assert.deepEqual(parseEmbedOrigins("*"), ["*"]);
+@@ -88,6 +88,15 @@ describe("parseEmbedOrigins", () => {
+     ]);
    });
  
 +  it("keeps the exact DSH Desktop custom-scheme origin", () => {
@@ -66,7 +138,25 @@ index c43ce181..f7c9178a 100644
 +    assert.deepEqual(parseEmbedOrigins("other-scheme://host"), []);
 +  });
 +
+   it("preserves the any-origin wildcard", () => {
+     assert.deepEqual(parseEmbedOrigins("*"), ["*"]);
+   });
+@@ -818,6 +827,18 @@ describe("embedEventTargets", () => {
+       "https://erp.example.com",
+     ]);
+   });
 +
-   it("returns an empty list for an unset value", () => {
-     assert.deepEqual(parseEmbedOrigins(undefined), []);
-     assert.deepEqual(parseEmbedOrigins(""), []);
++  it("never passes a custom-scheme origin to postMessage", () => {
++    // DSH Desktop's dsh-app://app is allowed for inbound checks, but sending to
++    // it throws SyntaxError and would abort every other target in the batch.
++    assert.deepEqual(embedEventTargets(null, ["http://127.0.0.1:58547", "dsh-app://app"]), [
++      "http://127.0.0.1:58547",
++    ]);
++    // A custom-scheme host (or allowlist) is addressed via the window.parent
++    // wildcard instead of throwing.
++    assert.deepEqual(embedEventTargets("dsh-app://app", ["dsh-app://app"]), ["*"]);
++    assert.deepEqual(embedEventTargets(null, ["dsh-app://app"]), ["*"]);
++  });
+ });
+ 
+ describe("embedEventVersions", () => {

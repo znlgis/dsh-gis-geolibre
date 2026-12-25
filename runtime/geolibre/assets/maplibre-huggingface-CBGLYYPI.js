@@ -1,0 +1,1 @@
+import{F as e}from"./builtin-plugin-metadata-DcqIjabc.js";import{a as r,i as s,n as i,o as l,r as a,t as g}from"./maplibre-huggingface-B5FnxJLI.js";export{g as DEFAULT_HUGGINGFACE_LABELS,e as HUGGINGFACE_PLUGIN_ID,a as default,a as maplibreHuggingFacePlugin,i as layerFileName,s as rasterFileName,r as repaintPreservingScroll,l as setHuggingFaceLabels};

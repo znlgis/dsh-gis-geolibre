@@ -34,6 +34,8 @@ M0 的退出门已达成：在工作台右侧栏中打开示例 `.geolibre` 项�
 
 ## GeoLibre 侧改动（经批准的方案 A）
 
+> 后续更新（bundled runtime）：为把 GeoLibre v3.15.0 随插件打包，0001 已在 v3.15.0 上重放并扩展（5 个文件，+62 / −11；含 `embedHost.ts`）：`dsh-app://app` 只用于入站来源校验，绝不再作为 `postMessage` 的 `targetOrigin`（浏览器会抛 `SyntaxError`，曾使 v2 `ack` 与事件整批中断）；自定义 scheme 的宿主改用 `"*"`（目标仍只是 `window.parent`）。详见 `docs/runtime-bundle.md`。下面的原始统计保留作 M0 记录。
+
 补丁文件：`docs/patches/geolibre-0001-embed-origin-dsh-desktop.patch`（4 个文件，+20 / −5）：
 
 - `apps/geolibre-desktop/src/lib/deployment-policy.ts`：`EMBED_ORIGIN` 正则增加 `dsh-app` 自定义 scheme 分支（仍拒绝 `*` 之外的通配）。

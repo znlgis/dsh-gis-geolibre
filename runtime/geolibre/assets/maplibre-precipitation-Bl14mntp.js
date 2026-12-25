@@ -1,0 +1,1 @@
+import{Y as i}from"./builtin-plugin-metadata-DcqIjabc.js";import{a,i as t,n as r,o as e,r as o,t as s}from"./maplibre-precipitation-SAOu-TiA.js";export{i as PRECIPITATION_PLUGIN_ID,s as getPrecipitationAnimationState,r as maplibrePrecipitationPlugin,o as radarFramesFromResponse,t as setPrecipitationFrame,a as subscribePrecipitation,e as togglePrecipitationPlaying};

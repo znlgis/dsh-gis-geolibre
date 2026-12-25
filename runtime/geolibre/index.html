@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/favicon.png" sizes="32x32" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- viewport-fit=cover lets the page extend under the mobile status/nav bars
+         and display cutouts so env(safe-area-inset-*) report their sizes; the app
+         shell then pads itself by those insets (see #root in src/index.css). -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="A free and open-source, lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data, running in the browser, on the desktop, on mobile, and inside Jupyter notebooks while keeping your data local and private."
+    />
+    <meta name="theme-color" content="#2f8f85" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <!-- Apple-prefixed variant kept for older iOS Safari (pre-17.4) home-screen
+         standalone mode; the standard tag above is what newer browsers expect. -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="GeoLibre" />
+    <title>GeoLibre</title>
+    <!-- Keep startup feedback independent of the JS/CSS module graph. React
+         replaces this content on its first render. Scope styles to the
+         placeholder so they cannot change the mounted app. -->
+    <style>
+      #startup-placeholder {
+        box-sizing: border-box;
+        position: fixed;
+        inset: 0;
+        overflow: auto;
+        padding: 12vh 24px 32px;
+        background: #f8fafc;
+        color: #1e293b;
+        font: 16px/1.6 system-ui, sans-serif;
+        text-align: center;
+        color-scheme: light dark;
+      }
+      #startup-placeholder h1 {
+        font-size: 24px;
+      }
+      #startup-placeholder p {
+        max-width: 36rem;
+        margin: 16px auto;
+      }
+      #startup-placeholder a {
+        color: #0f766e;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      #startup-placeholder a:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 4px;
+      }
+      @media (prefers-color-scheme: dark) {
+        #startup-placeholder {
+          background: #0f172a;
+          color: #e2e8f0;
+        }
+        #startup-placeholder a {
+          color: #5eead4;
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/main-Bo2aS3OP.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-5tRUasCf.js">
+    <link rel="modulepreload" crossorigin href="/assets/modulepreload-polyfill-DIeKMq_K.js">
+    <link rel="modulepreload" crossorigin href="/assets/maplibre-Df_Q-S_U.js">
+    <link rel="modulepreload" crossorigin href="/assets/earthdata-relay-DHsBUrbe.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-Bm_Do6xB.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-SOx5tc7C.js">
+    <link rel="modulepreload" crossorigin href="/assets/core-C25TPJda.js">
+    <link rel="modulepreload" crossorigin href="/assets/is-tauri-Dp7kKqvP.js">
+    <link rel="modulepreload" crossorigin href="/assets/storage-keys-S65fk0Ch.js">
+    <link rel="modulepreload" crossorigin href="/assets/credential-store-CkXDrlyA.js">
+    <link rel="modulepreload" crossorigin href="/assets/plugin-credentials-D15JLB6y.js">
+    <link rel="modulepreload" crossorigin href="/assets/range-cache-jSXWlhds.js">
+    <link rel="modulepreload" crossorigin href="/assets/opfs-workspace-BpMhEzzD.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-dom-DAALZBtG.js">
+    <link rel="modulepreload" crossorigin href="/assets/client-CnzOuH8K.js">
+    <link rel="modulepreload" crossorigin href="/assets/context-C1RXBSQN.js">
+    <link rel="modulepreload" crossorigin href="/assets/auth-return-url-BX1RTLAm.js">
+    <link rel="modulepreload" crossorigin href="/assets/i18next-C5VpSrnW.js">
+    <link rel="modulepreload" crossorigin href="/assets/i18nInstance-C05gDvEB.js">
+    <link rel="modulepreload" crossorigin href="/assets/fetch-error-CDE3z9rh.js">
+    <link rel="modulepreload" crossorigin href="/assets/diagnostics-D7qJiFok.js">
+    <link rel="modulepreload" crossorigin href="/assets/notify-D6ThxL1S.js">
+    <link rel="modulepreload" crossorigin href="/assets/runtime-env-Ddl8_pRP.js">
+    <link rel="modulepreload" crossorigin href="/assets/preload-helper-DCCMlpyX.js">
+    <link rel="modulepreload" crossorigin href="/assets/i18n-BaHns-94.js">
+    <link rel="modulepreload" crossorigin href="/assets/deployment-env-D2Z1HJcD.js">
+    <link rel="modulepreload" crossorigin href="/assets/platform-DOGrChaa.js">
+    <link rel="modulepreload" crossorigin href="/assets/is-mobile-DIrAQaI5.js">
+    <link rel="modulepreload" crossorigin href="/assets/map-crs-DxdgPgHn.js">
+    <link rel="modulepreload" crossorigin href="/assets/ellipsoids-DRMq9mlv.js">
+    <link rel="modulepreload" crossorigin href="/assets/project-constants-xQcnFOva.js">
+    <link rel="modulepreload" crossorigin href="/assets/style-a9OJz1SU.js">
+    <link rel="modulepreload" crossorigin href="/assets/credentials-C51kAMMP.js">
+    <link rel="modulepreload" crossorigin href="/assets/antimeridian-CMpjP3Rx.js">
+    <link rel="modulepreload" crossorigin href="/assets/geoarrow-DioeMTaq.js">
+    <link rel="modulepreload" crossorigin href="/assets/vector-dataset-store-Bh7rC0C7.js">
+    <link rel="modulepreload" crossorigin href="/assets/reactive-dataflow-DM09QTWb.js">
+    <link rel="modulepreload" crossorigin href="/assets/layer-descriptive-metadata-JAxz48YP.js">
+    <link rel="modulepreload" crossorigin href="/assets/layer-groups-Ck3fLNz_.js">
+    <link rel="modulepreload" crossorigin href="/assets/expressions-BGChy6UN.js">
+    <link rel="modulepreload" crossorigin href="/assets/vector-color-NTdQcMmj.js">
+    <link rel="modulepreload" crossorigin href="/assets/layer-connection-Vbthhyw7.js">
+    <link rel="modulepreload" crossorigin href="/assets/datum-shift-qYCdIehm.js">
+    <link rel="modulepreload" crossorigin href="/assets/crs-transform-HI4UYULS.js">
+    <link rel="modulepreload" crossorigin href="/assets/joins-B2mTnd-a.js">
+    <link rel="modulepreload" crossorigin href="/assets/geocoding-BalnYGOE.js">
+    <link rel="modulepreload" crossorigin href="/assets/project-De8IjVAH.js">
+    <link rel="modulepreload" crossorigin href="/assets/file-name-DZhyMIDq.js">
+    <link rel="modulepreload" crossorigin href="/assets/store-DOYvlP9p.js">
+    <link rel="modulepreload" crossorigin href="/assets/theme-schemes-DePnLEj9.js">
+    <link rel="modulepreload" crossorigin href="/assets/chatgpt-C-ieGnLY.js">
+    <link rel="modulepreload" crossorigin href="/assets/webgpu-local-BHF10TkL.js">
+    <link rel="modulepreload" crossorigin href="/assets/provider-DPaXD4PO.js">
+    <link rel="modulepreload" crossorigin href="/assets/wmts-capabilities-Bv6qkrSc.js">
+    <link rel="modulepreload" crossorigin href="/assets/url-utils-Buywizyp.js">
+    <link rel="modulepreload" crossorigin href="/assets/useDesktopSettings-DuesyB2T.js">
+    <link rel="modulepreload" crossorigin href="/assets/zarr-selector-DaV8J3Wg.js">
+    <link rel="modulepreload" crossorigin href="/assets/constants-DtmM4KSr.js">
+    <link rel="modulepreload" crossorigin href="/assets/open-location-code-BUhsbPIR.js">
+    <link rel="modulepreload" crossorigin href="/assets/coordinate-url-pmVOl60i.js">
+    <link rel="modulepreload" crossorigin href="/assets/regional-basemap-policy-BumT8KZW.js">
+    <link rel="modulepreload" crossorigin href="/assets/share-fetch-BiBO6ez1.js">
+    <link rel="modulepreload" crossorigin href="/assets/native-coordinate-open-1UoEbkUQ.js">
+    <link rel="modulepreload" crossorigin href="/assets/jsx-runtime-C7SY2e1g.js">
+    <link rel="modulepreload" crossorigin href="/assets/share-oauth-BfLimI96.js">
+    <link rel="stylesheet" crossorigin href="/assets/main-mOTAjE6e.css">
+  </head>
+  <body>
+    <div id="root">
+      <!-- English fallback is intentional: this must work before i18next or
+           any other application script can load. -->
+      <main id="startup-placeholder" aria-labelledby="startup-title">
+        <h1 id="startup-title">Loading GeoLibre</h1>
+        <p>The first visit may take a little longer while the app downloads.</p>
+        <p>
+          If the app does not open, <a href="">Refresh page</a>. If it still does
+          not load, try a hard refresh (Ctrl+Shift+R on Windows/Linux or
+          Command+Shift+R on macOS), or open the app in a private window.
+        </p>
+        <noscript><p>JavaScript must be enabled to use GeoLibre.</p></noscript>
+      </main>
+    </div>
+    <script src="/geolibre-runtime-config.js"></script>
+  </body>
+</html>

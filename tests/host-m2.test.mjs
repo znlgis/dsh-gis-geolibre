@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { createHost, toolExec, FIXTURE_SAMPLE } from './helpers/harness.mjs'
 
 // Host M2 control-plane integration tests. Every test gets its own real Host
@@ -992,8 +993,9 @@ test('loopback grants serve the project with GET, HEAD, Range and rejection sema
   const config = await host.api('GET', '/geolibre-m0/config')
   assert.equal(config.status, 200)
   assert.equal(config.json.embedProtocol, 2)
-  assert.equal(config.json.runtimePresent, false)
-  assert.equal(config.json.runtimeDir, null)
+  assert.equal(config.json.runtimePresent, true)
+  assert.equal(config.json.runtimeSource, 'bundled')
+  assert.equal(config.json.runtimeDir, fileURLToPath(new URL('../runtime/geolibre', import.meta.url)))
   assert.equal(config.json.dshOrigin, 'http://127.0.0.1:50927')
   const origin = config.json.origin
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)

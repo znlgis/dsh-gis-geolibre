@@ -169,9 +169,24 @@ test('scripts.test runs the node:test files present in tests/', () => {
 test('package files whitelist covers every runtime asset and each pattern resolves', () => {
   const pkg = readJson('package.json')
   assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0)
-  for (const required of ['index.js', 'client.js', 'sql.js', 'm2.js', 'm3.js', 'skills/**', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'fixtures', 'README.md', 'LICENSE']) {
+  for (const required of ['index.js', 'client.js', 'sql.js', 'm2.js', 'm3.js', 'skills/**', 'runtime/**', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'fixtures', 'README.md', 'LICENSE']) {
     assert.ok(pkg.files.includes(required), 'files should list ' + required)
   }
+  // The packaged GeoLibre runtime is a real build, not an empty placeholder.
+  const runtimeIndex = 'runtime/geolibre/index.html'
+  assert.ok(exists(runtimeIndex), 'bundled GeoLibre runtime must exist')
+  assert.ok(isPackagedBy(pkg.files, runtimeIndex), 'bundled GeoLibre runtime must be published')
+  assert.ok(fs.statSync(abs(runtimeIndex)).size > 500, 'bundled index.html should be a real GeoLibre build')
+  const runtimeAssets = fs.readdirSync(abs('runtime/geolibre/assets')).filter((f) => f.endsWith('.js'))
+  assert.ok(runtimeAssets.length > 2, 'bundled runtime should contain built JS assets')
+  assert.ok(isPackagedBy(pkg.files, 'runtime/geolibre/assets/' + runtimeAssets[0]))
+  const buildInfo = readJson('runtime/build-info.json')
+  assert.equal(buildInfo.version, '3.15.0')
+  assert.equal(buildInfo.source, 'https://github.com/opengeos/GeoLibre')
+  assert.match(buildInfo.commit, /^[0-9a-f]{40}$/)
+  assert.ok(buildInfo.patches.some((p) => p.endsWith('geolibre-0001-embed-origin-dsh-desktop.patch')))
+  assert.ok(buildInfo.patches.some((p) => p.endsWith('geolibre-0002-assistant-embed-bridge.patch')))
+  assert.ok(isPackagedBy(pkg.files, 'runtime/build-info.json'))
   const candidates = walkFiles().filter((f) => !/^(tests|docs|\.github|assets)\//.test(f))
   for (const entry of pkg.files) {
     assert.ok(candidates.some((f) => isPackagedBy([entry], f)), 'files entry matches no repository file: ' + entry)
@@ -224,13 +239,15 @@ test('cordis.patch.yml is a minimal bundle patch with portable, typed config', (
     insert: [{
       id: 'geolibre-workbench',
       name: pkg.name,
-      config: { runtimeDir: '', requestTimeoutMs: 30000, workspaceRoots: [] },
+      config: { requestTimeoutMs: 30000, workspaceRoots: [] },
     }],
   }])
   const config = doc[0].insert[0].config
   assert.ok(Number.isInteger(config.requestTimeoutMs) && config.requestTimeoutMs > 0)
   assert.ok(Array.isArray(config.workspaceRoots))
-  assert.equal(config.runtimeDir, '')
+  // GeoLibre is bundled: a fresh install must not ask the user for runtimeDir.
+  assert.equal('runtimeDir' in config, false)
+  assert.doesNotMatch(raw, /set runtimeDir|leave empty to configure/i)
   // The shared patch must not hard-code a machine-specific absolute path.
   assert.equal(/[A-Za-z]:[\\/]/.test(raw) || /['"]\/(?:Users|home|opt|usr)\//.test(raw), false)
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')

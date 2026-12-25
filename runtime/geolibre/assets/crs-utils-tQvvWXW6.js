@@ -1,0 +1,1 @@
+function n(t){const e=(t??"").replace(/\s+/g,"").toUpperCase();return e?e.includes("CRS84")||/EPSG:+4326\b/.test(e):!0}function s(t){const e=t?.crs?.properties?.name;if(typeof e!="string"||n(e))return null;const r=e.toUpperCase().match(/EPSG:+(\d+)/);return r?`EPSG:${r[1]}`:null}export{s as n,n as t};
