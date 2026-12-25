@@ -1,6 +1,6 @@
 {
   "name": "@dsh-gis/dsh-gis-geolibre",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
   "type": "module",
   "license": "MIT",
@@ -29,25 +29,21 @@
     "access": "public"
   },
   "exports": {
-    ".": "./packages/geolibre-workbench/index.js",
-    "./client": "./packages/geolibre-workbench/client.js",
-    "./locale/*.json": "./packages/geolibre-workbench/locale/*.json",
-    "./icon": "./packages/geolibre-workbench/icon.svg"
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
+    "index.js",
+    "client.js",
+    "sql.js",
     "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "fixtures",
     "README.md",
-    "LICENSE",
-    "packages/geolibre-workbench/index.js",
-    "packages/geolibre-workbench/client.js",
-    "packages/geolibre-workbench/sql.js",
-    "packages/geolibre-workbench/package.json",
-    "packages/geolibre-workbench/cordis.patch.yml",
-    "packages/geolibre-workbench/locale/*.json",
-    "packages/geolibre-workbench/icon.svg",
-    "packages/geolibre-workbench/fixtures",
-    "packages/geolibre-workbench/README.md",
-    "packages/geolibre-workbench/LICENSE"
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

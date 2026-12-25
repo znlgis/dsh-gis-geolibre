@@ -16,11 +16,9 @@ GeoLibre map workbench for [DeepSeek Harness](https://github.com/deepseek-ai) (D
 From the DSH Plugin Manager, install the bundle in one of these ways:
 
 - **npm**: add the package name `@dsh-gis/dsh-gis-geolibre`.
-- **GitHub release tarball**: paste the tag URL (the repository root is the DSH bundle; the plugin code lives in `packages/geolibre-workbench/`):
-  `https://github.com/znlgis/dsh-gis-geolibre/archive/refs/tags/v0.0.2.tar.gz`
-- **Local checkout**: install the **repository root** directory with `install_bundle` / **Add plugin** (not the `packages/geolibre-workbench` subdirectory — it has no root bundle manifest of its own).
-
-Both the root and `packages/geolibre-workbench/package.json` carry the version; bump both together.
+- **GitHub release tarball**: paste the tag URL:
+  `https://github.com/znlgis/dsh-gis-geolibre/archive/refs/tags/v0.0.3.tar.gz`
+- **Local checkout**: install the **repository root** directory with `install_bundle` / **Add plugin**.
 
 After install, set the plugin config (Plugin Manager → **GeoLibre 地图工作台** → config, or the profile's `cordis.patch.yml`):
 
@@ -85,7 +83,7 @@ All tools are per-session: they only see a workbench connected to the calling se
 
 ## Development
 
-Repo: `https://github.com/znlgis/dsh-gis-geolibre`. Package sources live in `packages/geolibre-workbench`:
+Repo: `https://github.com/znlgis/dsh-gis-geolibre`. The repository root **is** the plugin package:
 
 - `index.js` – Host plugin (loopback GeoLibre origin, SSE request channel to the tab, tools, routes).
 - `client.js` – DSH client plugin (sidebar tab, composer button, map toolview, save/handoff/audit UI).

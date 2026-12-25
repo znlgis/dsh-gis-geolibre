@@ -14,7 +14,7 @@ M0 的退出门已达成：在工作台右侧栏中打开示例 `.geolibre` 项�
 - DSH 0.3.0-rc.5 Desktop；当前窗口 URL `dsh-app://app/`；Host HTTP 端口在重启后会变化（本轮为 52757）。插件的 `dshOrigin` 由 `ctx.webServer.protocol/port` 动态推导，不再写死端口。
 - GeoLibre 工作区 HEAD `1ff87c20`（package.json 3.15.0）；`npm ci` 需临时使用 `https://registry.npmjs.org`（npmmirror 缺 `maplibre-gl-components@0.33.2`）。未改全局 npm 配置。
 - GeoLibre Web 构建：Vite 输出到 `apps/geolibre-desktop/dist`（约 218 MB，含生成的 service worker）；`@geolibre/embed` 也单独构建以跑单测。
-- 探针插件：`packages/geolibre-workbench`，本地目录安装到 desktop profile，`fiberPhase: active`。
+- 探针插件：原 `packages/geolibre-workbench`（**当前已拉平到仓库根**，见 README），本地目录安装到 desktop profile，`fiberPhase: active`。
 
 ## 已验证项
 
@@ -58,5 +58,5 @@ M0 的退出门已达成：在工作台右侧栏中打开示例 `.geolibre` 项�
 
 - 右侧栏 GeoLibre tab 已关闭；插件仍安装并启用（停用/移除可经插件管理）。
 - GeoLibre 工作区有上述 4 个文件的未提交修改与重建后的 `dist`（`dist` 被 .gitignore 忽略）。
-- 本仓库未提交文件：`packages/geolibre-workbench`、`docs/spikes/m0-findings.md`、`docs/adr/`、`docs/protocol/geolibre-workbench-v1.md`、`docs/patches/`。
+- 本仓库未提交文件：`packages/geolibre-workbench`（当时路径，现已拉平到仓库根）、`docs/spikes/m0-findings.md`、`docs/adr/`、`docs/protocol/geolibre-workbench-v1.md`、`docs/patches/`。
 - 临时诊断注入与脚本已从插件与工作区清理。
