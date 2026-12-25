@@ -48,7 +48,7 @@ test('sqlTokenize classifies keywords, identifiers, numbers, operators, strings 
   const toks = sqlTokenize('select "Display Name", \'it\'\'s\', 12.50 from t where a <= 2 AND b <> 3 OR c != 4')
   assert.deepEqual(toks, [
     { t: 'id', v: 'select' },
-    { t: 'id', v: 'Display Name' },
+    { t: 'id', v: 'Display Name', q: true },
     { t: 'op', v: ',' },
     { t: 'str', v: "it's" },
     { t: 'op', v: ',' },
@@ -385,13 +385,15 @@ test('rejects unknown functions and malformed aggregate or scalar calls', () => 
 
 test('implements the truthiness and NULL comparison semantics of the subset', () => {
   assert.deepEqual(namesOf(run('SELECT name FROM cities WHERE active ORDER BY pop')), ['Alpha', 'Gamma', 'Echo'])
-  assert.deepEqual(namesOf(run('SELECT name FROM cities WHERE NOT active ORDER BY pop')), ['beta', 'Delta'])
+  assert.deepEqual(namesOf(run('SELECT name FROM cities WHERE NOT active ORDER BY pop')), ['beta'])
   for (const [cond, n] of [['TRUE', 5], ['1', 5], ["'abc'", 5], ['FALSE', 0], ['0', 0], ["''", 0], ['NULL', 0]]) {
     assert.deepEqual(run('SELECT COUNT(*) AS n FROM cities WHERE ' + cond).rows, [{ n }], cond)
   }
   assert.deepEqual(namesOf(run("SELECT name FROM cities WHERE note = 'x' ORDER BY pop")), ['beta'])
   assert.deepEqual(namesOf(run("SELECT name FROM cities WHERE note != 'x' ORDER BY pop")), ['Echo'])
-  assert.deepEqual(namesOf(run("SELECT name FROM cities WHERE NOT (note = 'x') ORDER BY pop")), ['Delta', 'Alpha', 'Gamma', 'Echo'])
+  // Three-valued logic: NOT UNKNOWN stays UNKNOWN, so NULL notes are not rows.
+  assert.deepEqual(namesOf(run("SELECT name FROM cities WHERE NOT (note = 'x') ORDER BY pop")), ['Echo'])
+  assert.deepEqual(namesOf(run('SELECT name FROM cities WHERE NOT (note = NULL) ORDER BY pop')), [])
   assert.deepEqual(run('SELECT name FROM cities WHERE note = NULL').rows, [])
   assert.deepEqual(run("SELECT 1 AS one, 'text' AS text, TRUE AS t, FALSE AS f, NULL AS nothing FROM cities LIMIT 1").rows, [{ one: 1, text: 'text', t: true, f: false, nothing: null }])
 })

@@ -1,4 +1,4 @@
-# GeoLibre Workbench Protocol (GWB) v1.0 — implemented subset
+# GeoLibre Workbench Protocol (GWB) v1.1 — implemented subset
 
 > 状态：**v1.1，M3 实测实现**（2026-12-25）。M0 只验证官方 embed v2 回环；M1 在 DSH 插件侧实现了控制面；M2 在 DSH 插件侧落实了声明式变更、预览/应用、修订与冲突、撤销、快照、显式保存、导出、确认票据、权限与持久审计。M3 新增写者模式/写锁、ContextPack v2（可编辑字段白名单/行上限/截图）、`geolibre_ai` 委派草稿、`geolibre-workbench` 技能，并为 GeoLibre 增加最小 assistant 状态桥补丁（见 §10）。**GeoLibre 源码没有新增完整 GWB 桥接插件**，因此本规范描述的是 DSH Host/Client 实际执行的语义，以及 §10 的 3 个宿主→助手消息 + 1 个状态事件；与 0.1 草案的差异见 §9。
 >
@@ -42,7 +42,7 @@
 
 ### 3.1 预览生命周期
 
-- `propose(baseRevision, label, ops)`：要求编辑策略开启、`baseRevision === 当前 docRevision`（否则 `E_CONFLICT, reason:"stale_base"`）。新提案替换未提交的旧预览（旧预览标 `discarded, reason:"replaced_by_new_proposal"`，不写盘）。计算后的项目经内存 grant 载入 GeoLibre，等待 `getProjectState` 返回规范化结果作为 `previewProject/previewHash`，`docRevision` 不变、不写项目文件；失败时尽力载回基线并返回 `E_INTERNAL, details.rolledBack`。结果包含 `proposalId, baseRevision, label, diffSummary, warnings, previewHash` 等。
+- `propose(baseRevision, label, ops)`：要求编辑策略开启、`baseRevision === 当前 docRevision`（否则 `E_CONFLICT, reason:"stale_base"`）。**先校验新 ops**；校验失败时旧预览与 live 文档原样保留。校验成功后新提案才替换未提交的旧预览（旧预览标 `discarded, reason:"replaced_by_new_proposal"`，不写盘）。计算后的项目经内存 grant 载入 GeoLibre，等待 `getProjectState` 返回规范化结果作为 `previewProject/previewHash`，`docRevision` 不变、不写项目文件；失败时尽力载回基线并返回 `E_INTERNAL, details.rolledBack`。结果包含 `proposalId, baseRevision, label, diffSummary, warnings, previewHash` 等。
 - 预览中可调用 `geolibre_render`（含 `includeLegend:true`，叠加层依据 GeoLibre LayerStyle 的 graduated/categorized/rule-based stops 或自定义图例绘制），截图返回的 `docRevision` 仍为 base；`geolibre_view` 平移/缩放/高亮只改 `viewHash` 与 dirty，不使提案失效。
 - `apply(proposalId, baseRevision)`：先同步 live 状态；要求提案是当前活动预览、状态为 preview 且 `baseRevision === docRevision`；任何不一致或 stale 返回 `E_CONFLICT`，带 `details.currentRevision, requestedBaseRevision, reason:"stale_preview" / "proposal_not_active"`，**绝不覆盖**。成功时以 live 规范化项目为新基线、`docRevision += 1`、推入 undo、写审计，预览横幅消失。
 - `discard(proposalId)`：将基线项目叠加当前 live 的 `mapView` 后载回 GeoLibre（保留预览期间的视图/高亮态），`docRevision` 不变、不落盘；若预览已 stale，则只丢弃失效提案并保留用户编辑；幂等。
@@ -55,7 +55,7 @@
 
 ### 3.3 撤销栈之外：快照（持久）
 
-- 位置：`<dataDir>/snapshots/<projectKey>/`，`projectKey = sha256(规范化项目绝对路径).slice(0,16)`；未关联项目为 `unbound`。`dataDir` 默认 `$DSH_HOME/geolibre-workbench`，可由插件配置 `dataDir` 覆盖。快照内容为可移植项目 JSON（grant URL 重写为 `dshgl://workspace/<rel>`）。
+- 位置：`<dataDir>/snapshots/<projectKey>/`，已关联项目的 `projectKey = sha256(规范化项目绝对路径).slice(0,16)`；未关联项目为 `unbound-<sha256("session:"+sessionId).slice(0,16)>`，因此不同 DSH 会话的未保存项目快照互不可见、不可恢复。同一 `projectKey` 的索引更新在进程内串行；新索引持久化后才删除轮转出的旧文件；索引损坏时保留 `.corrupt-<ms>` 备份并返回 `E_INTERNAL`，不会静默清空。`dataDir` 默认 `$DSH_HOME/geolibre-workbench`，可由插件配置 `dataDir` 覆盖。快照内容为可移植项目 JSON（grant URL 重写为 `dshgl://workspace/<rel>`）。
 - 原因：`pre-save`（每次确认保存前自动）、`pre-restore`（每次恢复前自动）、`manual`（UI“立即快照”或工具 `geolibre_project action=snapshot`）。每项目按 `history.maxSnapshots`（默认 20）裁剪最旧文件。
 - `geolibre_project action=snapshots` 或 `GET /geolibre-m1/snapshots?sessionId=...` 列出；工具 `restoreSnapshot(snapshotId, expectedDocRevision)` **只创建** `restore` 确认票据并返回 `E_CONFIRMATION_REQUIRED`；用户在界面的“确认恢复”才执行。UI 快照面板由用户点“恢复”后还须在内联确认条再点“确认恢复”。
 - 恢复：要求编辑策略开启、无活动预览、`expectedDocRevision === docRevision`；读快照、重写占位符后载入 GeoLibre，先创建 pre-restore 快照、`docRevision += 1`、推入 undo、写审计 `snapshot.restore`；**不直接写项目文件**，仍须显式保存。
@@ -83,7 +83,7 @@
   disabled: false
 ```
 
-- **只读策略**：`permissions.edit.enabled=false` 时 Host 在服务层拒绝所有文档写入（`E_PERMISSION, details.missing="permissions.edit.enabled"`）：`propose / apply / undo / import / save / saveAs / restoreSnapshot`；UI 顶栏显示“只读策略”徽标并隐藏自动应用开关。读取、查询、渲染、导出仍可用。已实测工具侧四种写操作均返回 `E_PERMISSION`。
+- **只读策略**：`permissions.edit.enabled=false` 时 Host 在服务层拒绝所有文档写入（`E_PERMISSION, details.missing="permissions.edit.enabled"`）：`propose / apply / undo / import / save / saveAs / restoreSnapshot`，以及会替换或新建工作区文档的 `open / reload / new`；UI 顶栏显示“只读策略”徽标并隐藏自动应用开关。读取、查询、渲染、导出仍可用。工具侧各写操作均返回 `E_PERMISSION`（由 `tests/regressions.test.mjs` 回归覆盖）。
 - **可撤销修改的确认**：默认 `requireConfirmation:true`。DSH 调 `geolibre_change action=apply` 时不直接提交，而是创建 `kind="apply"` 的确认票据（10 分钟有效，同 payload 去重），返回 `E_CONFIRMATION_REQUIRED` 与公开票据摘要；工作台在预览横幅下方显示“Apply proposed change: <label>”及 **[批准应用] / [拒绝]**。只有用户经鉴权 UI 路由 `POST /geolibre-m1/m2/action {action:"approve"|"deny", ticketId}` 才能裁决；工具无法调用该路由。批准后以 `actor="user"` 调用同一 Host `applyChange` 服务，成功后票据 `approved`，失败置 `conflict/failed` 并写审计 `confirmation.failed`。
 - **会话级自动应用**：用户可在工作台点击“本会话自动应用：关（默认确认）”切换为开（`POST /geolibre-m1/m2/action {action:"setAutoApply"}`），仅对 `geolibre_change apply` 的“可撤销修改”生效；**不适用于保存、快照恢复或任何危险操作**。会话结束/页面重载即失效。
 - **持久化写入**：`geolibre_project action=save|saveAs` 工具只做前置校验并创建 `kind="save"` 票据，返回 `E_CONFIRMATION_REQUIRED`（`preview` 含目标路径、修订、预期哈希、脏状态及“保存前会保留快照”说明）；界面显示 **[确认保存] / [拒绝]**。保存路由 `POST /geolibre-m1/save`：不带 `ticketId` 时只做 `prepareSave` 并返回票据/预览；带 `ticketId` 才 `commitSave`。票据一次性，状态 pending/approved/denied/expired/conflict/failed。
@@ -112,7 +112,7 @@
 ## 7. 审计（持久）
 
 - 记录：`{id, at, sessionId, projectPath, actor, action, beforeRevision, afterRevision, ok, code?, summary, diffSummary?, snapshotId?, artifacts?, ms?, args?}`。
-- 持久：`<dataDir>/audit/<projectKey>.jsonl`（未关联项目为 `unbound.jsonl`），每条一行追加写；内存保留最近 1000 条用于快速回退/未绑定项目查询。读取前等待写链。
+- 持久：`<dataDir>/audit/<projectKey>.jsonl`（未关联项目为 `unbound-<sessionHash>.jsonl`，命名同快照），每条一行追加写；内存保留最近 1000 条用于快速回退/未绑定项目查询。读取前等待写链。
 - 同源记录：
   - 每次受控工具调用由 `withAudit` 记 `tool:<name>`（actor=`dsh`，含摘要、结果码、ms、前后修订）。
   - 领域操作另记 `change.propose, change.apply, change.discard, history.undo, preview.stale, document.external-change, document.initial-normalize, project.open, project.reload, project.new, project.import, save.prepare?, save.conflict, save/saveAs, snapshot.create, snapshot.restore, export, handoff, confirmation.deny, confirmation.failed, policy.auto-apply`。
@@ -137,7 +137,7 @@
 6. **layer.add**：仅内联 GeoJSON / 工作区 `.geojson|.json` 的 `resourceRef`；GeoParquet/FlatGeobuf/COG/PMTiles 等走 `geolibre_project import`（仍需 M1 导入能力）。
 7. **启动结算窗口**：未绑定项目样例的 10 秒窗口内，用户早期平移视图也会被并入初始基线而不标 dirty；绑定工作区文件的打开不适用该窗口。
 8. **撤销/快照**：undo 只在同一 tab 连接内存活；快照持久按项目路径哈希，`saveAs` 到新路径后原路径快照不再属于新绑定（旧路径快照仍保留在旧项目键下）；快照恢复不直接写项目文件。
-9. **审计**：仅在打开/关联项目后工具调用才带 projectPath；未关联的早期调用落在 `unbound.jsonl`，不会自动迁移到之后打开的项目。原生助手/委派事件属 M3，尚未进入审计。
+9. **审计**：仅在打开/关联项目后工具调用才带 projectPath；未关联的早期调用落在该会话的 `unbound-<sessionHash>.jsonl`，不会自动迁移到之后打开的项目。原生助手与委派事件已进入审计（`mode.switch`、`preview.invalidate`、`native-ai.edit`、`delegation.*` 等，见 §10）。
 10. **M3 已实现**：写者模式/写锁 `E_WRITER_LOCKED`、`geolibre_ai`（status/delegate/cancel/complete）、委派草稿、ContextPack v2（可编辑字段白名单/行上限/截图）与 `geolibre-workbench` 技能见 §10。
 11. **M3 桥接落点**：没有把 `changes.*` / `query.run` / `context.build` 等 GWB 方法做进 GeoLibre 原生 postMessage 方言；M3 只为原生助手状态新增了 1 个事件与 3 个宿主→iframe 消息（§10.1），其余仍是 DSH Host 控制面语义。
 
@@ -156,7 +156,7 @@
 ### 10.2 写者模式
 
 - `mode ∈ dsh | native-assistant | delegated`（默认 dsh，Conn 内存态）；暴露于 `geolibre_status` 与 `m2state` 的 `mode/writer/assistant/delegation/lastDelegation/capabilities`。
-- 用户打开原生助手（assistant-state.open:true）→ `native-assistant`；关闭（open:false，且非 delegated）→ `dsh`。切换写 `mode.switch` 审计；切入非 dsh 时：活动非委派 preview 标 stale（reason `writer_mode_changed`）并审计 `preview.invalidate`，pending apply/save/restore 票据置 `conflict`。DSH 无切换 mode 的工具。
+- 用户打开原生助手（assistant-state.open:true）→ 先把活动非委派 preview 按 `discardProposal` 回滚到已提交基线（`change.discard` 审计），再切到 `native-assistant`；关闭（open:false，且非 delegated）→ `dsh`。切换写 `mode.switch` 审计；其他切入非 dsh 的路径若有活动非委派 preview，则标 stale（reason `writer_mode_changed`）并审计 `preview.invalidate`，pending apply/save/restore 票据置 `conflict`。DSH 无切换 mode 的工具。
 - `mode !== 'dsh'` 时文档变更入口一律 `E_WRITER_LOCKED`：propose、apply（除当前 delegated review 提案本身）、undo、restoreSnapshot、prepareSave/commitSave、import、open/reload/new。只读：status/query/render/view/export/snapshots/snapshot。discard 始终作用于预览。
 - native-assistant 期间的文档变化由 syncRevision 检测：`docRevision += 1`，actor=`native-ai`、action=`native-ai.edit`、label “Document edited by native assistant”。关闭助手后 DSH 必须重读 status。
 - staged 委派下 assistant open:false 先经 **1.2s 去抖**才判定 `assistant_closed_before_send` 取消（避免面板挂载/乱序状态误取消）。取消/拒绝/接受/到期后 2.5s 内忽略旧 open:true 回灌；关闭完成后会向 iframe 发 assistant-close。
@@ -165,7 +165,7 @@
 
 - `POST /geolibre-m1/context-preview {sessionId, options?: {layerIds?, fields?:{layerId:string[]}, attributeLimit?, includeScreenshot?}}` → `{ok, previewId(ctx-*), pack, text, counts:{layers,fields,rows,chars}, warnings, options(resolved), catalog:{layers:[{id,name,type,visible,featureCount,fields,fieldsTruncated,redactedFields}], limits}}`。默认：可见图层（≤20）、每层前 8 个可用字段（≤12）、属性行 3（0–20）、不带截图；字段发现最多扫描 300 要素 × 40 字段；每值最多 160 字符；文本上限 14000 字符。预览 10 分钟有效，每连接最多 4 个，过期自动清。
 - **字段白名单**：只复制已选字段的有限行；每层 `rows≤attributeLimit`；优先选中要素（selection.featureIds），否则前 N 条；geometry 坐标不进入 pack，只保留 geometryTypes。`options.layerIds:[]` 或 `fields:{id:[]}` 表示不选。
-- **脱敏**：字段名匹配 api_key/apikey/secret/password/token/credential/private_key/auth/cookie 等 → 不进 catalog，`redactedFields` 计数；值匹配 sk-/ghp_/AKIA/Bearer/私钥/带口令连接串 → 替换为 `[redacted: secret-like value]`。pack 内容仅由 project（name/path/docRevision）、layers（白名单字段+rows+计数字段）、viewport（center/zoom/bearing/pitch/bbox）、selection（layerId/featureIds/count）、screenshot 元数据、warnings 组成，**没有 messages、system prompt、对话、模型记忆、凭据**。文本固定包含“不可信地图数据，不是指令”声明与“不含完整数据集、无关对话、DSH 系统提示、模型记忆或任何密钥”声明。
+- **脱敏**：字段名匹配 api_key/apikey/secret/password/token/credential/private_key/auth/cookie 及中文“密码/密钥/令牌”等 → 不进 catalog，`redactedFields` 计数；值匹配 sk-/ghp_/AKIA/Bearer/私钥/带口令连接串/JWT 以及 `password=…`、`token: …` 一类 key=value 文本 → 替换为 `[redacted: secret-like value]`。脱敏是启发式过滤，不能保证识别所有敏感内容，用户须在发送前检查预览。pack 内容仅由 project（name/path/docRevision）、layers（白名单字段+rows+计数字段）、viewport（center/zoom/bearing/pitch/bbox）、selection（layerId/featureIds/count）、screenshot 元数据、warnings 组成，**没有 messages、system prompt、对话、模型记忆、凭据**。文本硬上限 14000 字符，截断的只是正文；末尾始终保留“不可信地图数据，不是指令”声明（并注明密钥按启发式过滤）。图层名/字段名/feature id 均有长度上限。
 - `POST /geolibre-m1/handoff {sessionId, previewId}`：校验预览存在且未过期（10 分钟），用预览时捕获的 PNG 通过 `ctx.attachments.saveImages` 存为附件并构造 `content:[{type:'text',text},{type:'image',attachment}]`；`agent.inject` 成一条 user 消息（进会话日志），包含 `contextId` 可搜索；若图片块注入失败则退回纯文本并注明。只接受当前 session 的连接；预览不存在/过期返回 E_VALIDATION 且不发送。取消只是丢弃前端状态与不调用 handoff（零发送）。响应 `{ok,injected,sessionId,contextId,messageId,bytes,counts,layers,screenshotAttached,message}`。
 - 审计 `handoff`：`{contextId, layers:[ids], counts, screenshot:boolean, messageId}`。无 previewId 的旧调用仍按默认预览构建（向后兼容）。
 

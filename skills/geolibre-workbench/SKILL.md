@@ -51,7 +51,7 @@ lives in the live GeoLibre tab; the DSH session log is not a map store.
 | `geolibre_view` | presentation-only `set` camera / `highlight` / `clear`. Never changes docRevision and never invalidates a preview. |
 | `geolibre_change` | `propose` (baseRevision, label, ops) → preview; `apply` (proposalId, same baseRevision); `discard`; `undo` (expectedRevision). |
 | `geolibre_project` | `open`, `reload`, `import`, `new`, `save`, `saveAs`, `snapshots`, `snapshot`, `restoreSnapshot`, `export`. Save/saveAs need expectedDocRevision (+ expectedSavedHash to overwrite) and only produce a confirmation banner ticket. open/reload/new refuse dirty state unless force:true. |
-| `geolibre_ai` | (M3 pilot) `status` / `delegate` / `cancel`. Delegation is off by default; requires both the config flag and the user's session toggle. |
+| `geolibre_ai` | (M3 pilot) `status` / `delegate` / `cancel` / `complete`. Delegation is off by default; requires both the config flag and the user's session toggle. `complete` is the manual fallback that turns the current live draft into a review proposal. |
 | `geolibre_probe` | M0 health probe only. Prefer `geolibre_status` + `geolibre_render`. |
 
 Document formats accepted by `geolibre_project import`: GeoJSON, GeoParquet,

@@ -21,8 +21,22 @@ window.__ModuleLoader__.load({
 
     let LANG = 'zh'
     const LANG_LISTENERS = new Set()
+    const LANG_GUARDS = new Set()
     let THEME = 'light'
     const THEME_LISTENERS = new Set()
+    const THEME_GUARDS = new Set()
+    const RELOAD_NOTICE_LISTENERS = new Set()
+    function notifyReloadBlocked(reason) { for (const fn of [...RELOAD_NOTICE_LISTENERS]) { try { fn(reason) } catch (e) { /* ignore */ } } }
+    function reloadBlockedReason(m2, saveState) {
+      if (!m2) return ''
+      if (saveState === 'saving' || saveState === 'checking') return '保存进行中'
+      if (m2.dirty) return '有未保存修改'
+      if (m2.activePreview) return '有活动预览'
+      if (Array.isArray(m2.pendingConfirmations) && m2.pendingConfirmations.length) return '有待确认操作'
+      if (m2.delegation && ['staged', 'running', 'review'].includes(m2.delegation.status)) return '有委派任务'
+      if (m2.mode && m2.mode !== 'dsh') return '写者模式非 DSH'
+      return ''
+    }
     let READ_THEME_SNAPSHOT = function () { return null }
     function t2(zh, en) { return LANG === 'en' ? en : zh }
 
@@ -51,16 +65,28 @@ window.__ModuleLoader__.load({
 
     function GeoLibreBody(props) {
       const [, bumpLang] = React.useReducer(function (n) { return n + 1 }, 0)
+      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', reloadBlocked: false, layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, handoffPreviewId: '', handoffCatalog: null, handoffOptions: null, handoffCounts: null, handoffWarnings: [], handoffBusy: false, saveState: 'idle', saveMessage: '', saveConflict: null, saveConfirm: null, auditOpen: false, auditEntries: [], auditError: '', m2: null, m2Busy: '', m2Note: '', snapshotsOpen: false, snapshots: [], snapshotsError: '', restoreConfirm: null })
+      const liveStateRef = React.useRef(state)
+      liveStateRef.current = state
       React.useEffect(function () {
-        function onLang() { bumpLang(); setState(function (prev) { return prev.locale === LANG ? prev : Object.assign({}, prev, { locale: LANG }) }) }
-        function onTheme() { bumpLang(); setState(function (prev) { return prev.scheme === THEME ? prev : Object.assign({}, prev, { scheme: THEME }) }) }
+        function blocked() { const s = liveStateRef.current || {}; return reloadBlockedReason(s.m2, s.saveState) }
+        function guardLang() { return blocked() }
+        function guardTheme() { return blocked() }
+        LANG_GUARDS.add(guardLang); THEME_GUARDS.add(guardTheme)
+        function onNotice(reason) {
+          if (!reason) { setState(function (prev) { return prev.reloadBlocked ? Object.assign({}, prev, { error: '', reloadBlocked: false }) : prev }); return }
+          const error = t2('无法切换语言或主题：', 'Cannot switch locale or theme: ') + t2(reason, reason === '有未保存修改' ? 'unsaved changes' : reason === '有活动预览' ? 'an active preview' : reason === '有待确认操作' ? 'pending confirmations' : reason === '有委派任务' ? 'an active delegation' : reason === '写者模式非 DSH' ? 'writer mode is not DSH' : 'saving is in progress') + t2('。请先保存并处理它们。', '. Save or resolve them first.')
+          setState(function (prev) { return prev.reloadBlocked && prev.error === error ? prev : Object.assign({}, prev, { reloadBlocked: true, error }) })
+        }
+        RELOAD_NOTICE_LISTENERS.add(onNotice)
+        function onLang() { bumpLang(); setState(function (prev) { return Object.assign({}, prev, prev.locale === LANG && !prev.reloadBlocked ? {} : { locale: LANG, reloadBlocked: false, ...(prev.reloadBlocked ? { error: '' } : {}) }) }) }
+        function onTheme() { bumpLang(); setState(function (prev) { return Object.assign({}, prev, prev.scheme === THEME && !prev.reloadBlocked ? {} : { scheme: THEME, reloadBlocked: false, ...(prev.reloadBlocked ? { error: '' } : {}) }) }) }
         LANG_LISTENERS.add(onLang)
         THEME_LISTENERS.add(onTheme)
-        return function () { LANG_LISTENERS.delete(onLang); THEME_LISTENERS.delete(onTheme) }
+        return function () { LANG_LISTENERS.delete(onLang); THEME_LISTENERS.delete(onTheme); LANG_GUARDS.delete(guardLang); THEME_GUARDS.delete(guardTheme); RELOAD_NOTICE_LISTENERS.delete(onNotice) }
       }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, handoffPreviewId: '', handoffCatalog: null, handoffOptions: null, handoffCounts: null, handoffWarnings: [], handoffBusy: false, saveState: 'idle', saveMessage: '', saveConflict: null, saveConfirm: null, auditOpen: false, auditEntries: [], auditError: '', m2: null, m2Busy: '', m2Note: '', snapshotsOpen: false, snapshots: [], snapshotsError: '', restoreConfirm: null })
       const iframeRef = React.useRef(null)
       const rootRef = React.useRef(null)
       const actions = React.useRef({})
@@ -436,18 +462,22 @@ window.__ModuleLoader__.load({
           return data || {}
         }
         let handoffData = null
+        let handoffSeq = 0
         function resetHandoffState() {
           return { handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, handoffPreviewId: '', handoffCatalog: null, handoffOptions: null, handoffCounts: null, handoffWarnings: [], handoffBusy: false }
         }
         async function requestHandoffPreview(options, initial) {
           if (!handoffIsOpen) return
+          const seq = ++handoffSeq
           set(initial ? { handoffPhase: 'loading', handoffBusy: true, handoffError: '', handoffText: '', handoffPreviewId: '' } : { handoffBusy: true, handoffError: '' })
           try {
             const d = await postJson('/geolibre-m1/context-preview', { sessionId, options: options || {} })
-            if (!handoffIsOpen) return
+            // Options change quickly (typing/toggling); never let a slower,
+            // older preview overwrite the newest one or a cancelled panel.
+            if (!handoffIsOpen || seq !== handoffSeq) return
             handoffData = d
             set({ handoffPhase: 'preview', handoffBusy: false, handoffText: String(d.text || ''), handoffPack: d.pack || null, handoffPreviewId: String(d.previewId || ''), handoffCatalog: d.catalog || null, handoffOptions: d.options || null, handoffCounts: d.counts || null, handoffWarnings: Array.isArray(d.warnings) ? d.warnings : [] })
-          } catch (err) { set({ handoffBusy: false, handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
+          } catch (err) { if (handoffIsOpen && seq === handoffSeq) set({ handoffBusy: false, handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300) }) }
         }
         function clonedHandoffOptions() {
           const o = (handoffData && handoffData.options) || { layerIds: [], fields: {}, attributeLimit: 3, includeScreenshot: false }
@@ -456,19 +486,22 @@ window.__ModuleLoader__.load({
         async function previewHandoff() {
           handoffIsOpen = true
           handoffData = null
+          handoffSeq += 1
           await requestHandoffPreview({}, true)
         }
         async function confirmHandoff() {
           if (!handoffData || !handoffData.previewId) { set({ handoffError: '没有可发送的上下文预览，请重新预览。' }); return }
+          const seq = handoffSeq
           set({ handoffPhase: 'sending', handoffError: '' })
           try {
             const d = await postJson('/geolibre-m1/handoff', { sessionId, previewId: handoffData.previewId })
+            if (seq !== handoffSeq) return
             handoffIsOpen = true
             handoffData = null
             set({ handoffPhase: 'sent', handoffError: '', handoffText: String((d && d.message) || '已交给 DSH 当前会话。'), handoffPreviewId: '', handoffBusy: false })
-          } catch (err) { set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300), handoffBusy: false }) }
+          } catch (err) { if (seq === handoffSeq) set({ handoffPhase: 'error', handoffError: String((err && err.message) || err).slice(0, 300), handoffBusy: false }) }
         }
-        function cancelHandoff() { handoffIsOpen = false; handoffData = null; set(resetHandoffState()) }
+        function cancelHandoff() { handoffSeq += 1; handoffIsOpen = false; handoffData = null; set(resetHandoffState()) }
         async function toggleHandoffLayer(layerId) {
           if (!handoffData) return
           const o = clonedHandoffOptions()
@@ -502,7 +535,11 @@ window.__ModuleLoader__.load({
         let handoffIsOpen = false
         let auditReturnFocus = null
         function restoreFocus(el) { try { if (el && typeof el.focus === 'function' && document.contains(el)) el.focus() } catch (e) { /* ignore */ } }
-        function onKeyDown(e) { if (e.key !== 'Escape') return; if (handoffIsOpen) { handoffIsOpen = false; set({ handoffPhase: 'idle', handoffError: '', handoffText: '' }) } else if (auditIsOpen) { auditIsOpen = false; set({ auditOpen: false, auditError: '' }); restoreFocus(auditReturnFocus); auditReturnFocus = null } }
+        function onKeyDown(e) {
+          if (e.key !== 'Escape') return
+          if (handoffIsOpen) { if (liveStateRef.current && liveStateRef.current.handoffBusy) return; cancelHandoff() }
+          else if (auditIsOpen) { auditIsOpen = false; set({ auditOpen: false, auditError: '' }); restoreFocus(auditReturnFocus); auditReturnFocus = null }
+        }
         window.addEventListener('keydown', onKeyDown)
         async function loadAudit() {
           try {
@@ -668,17 +705,17 @@ window.__ModuleLoader__.load({
       // move or remount the map.
       const frameWrapStyle = { flex: '0 0 ' + (mapRatio * 100).toFixed(2) + '%', minHeight: 180, position: 'relative', overflow: 'hidden', background: '#fff' }
       const frameStyle = { position: 'absolute', inset: 0, width: '100%', height: '100%', border: '0', display: 'block', background: '#fff' }
-      const dividerStyle = { flex: '0 0 auto', height: 10, cursor: 'row-resize', touchAction: 'none', position: 'relative', background: 'var(--dsw-alias-bg-base, transparent)', borderTop: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', display: 'flex', alignItems: 'center', justifyContent: 'center', userSelect: 'none' }
-      const dividerGripStyle = { width: 36, height: 4, borderRadius: 999, background: 'var(--dsw-alias-border-primary, rgba(127,127,127,.45))', pointerEvents: 'none' }
+      const dividerStyle = { flex: '0 0 auto', height: 10, cursor: 'row-resize', touchAction: 'none', position: 'relative', background: 'var(--dsw-alias-bg-base, transparent)', borderTop: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3))', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3))', display: 'flex', alignItems: 'center', justifyContent: 'center', userSelect: 'none' }
+      const dividerGripStyle = { width: 36, height: 4, borderRadius: 999, background: 'var(--dsw-alias-border-l1, rgba(127,127,127,.45))', pointerEvents: 'none' }
       const controlsStyle = { flex: '1 1 0', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 0 }
       const barStyle = {
         display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px',
-        borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25))',
         fontSize: 12, lineHeight: '18px', flex: '0 0 auto', flexWrap: 'wrap',
       }
       const dotColor = state.phase === 'connected' ? '#2f9e5b' : state.phase === 'error' ? '#cc3a3a' : '#c99a2e'
-      const actionBtn = { padding: '2px 8px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, lineHeight: '18px' }
-      const panelStyle = { padding: '8px 10px', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))', fontSize: 12, background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.06))', flex: '0 0 auto' }
+      const actionBtn = { padding: '2px 8px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, lineHeight: '18px' }
+      const panelStyle = { padding: '8px 10px', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25))', fontSize: 12, background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,.06))', flex: '0 0 auto' }
       const m2 = state.m2
       const preview = m2 && m2.activePreview ? m2.activePreview : null
       const confirmations = m2 && Array.isArray(m2.pendingConfirmations) ? m2.pendingConfirmations : []
@@ -735,11 +772,11 @@ window.__ModuleLoader__.load({
           ),
           state.error ? h('span', { role: 'alert', style: { color: '#cc3a3a', flexBasis: '100%' } }, state.error) : null
         ),
-        m2 && m2.policy.editEnabled && m2.policy.requireConfirmation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.18))', flex: '0 0 auto' } },
+        m2 && m2.policy.editEnabled && m2.policy.requireConfirmation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.18))', flex: '0 0 auto' } },
           h('span', { style: { opacity: 0.7 } }, t2('可撤销修改的确认策略：', 'Confirmation policy for reversible edits: ')),
-          h('button', { type: 'button', 'data-geolibre-action': 'auto-apply', 'aria-pressed': m2.policy.autoApplyUndoable ? 'true' : 'false', disabled: busy, onClick: function () { if (actions.current.toggleAutoApply) actions.current.toggleAutoApply() }, style: Object.assign({}, actionBtn, { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))' }) }, m2.policy.autoApplyUndoable ? t2('本会话自动应用：开', 'Session auto-apply: on') : t2('本会话自动应用：关（默认确认）', 'Session auto-apply: off (confirm by default)'))
+          h('button', { type: 'button', 'data-geolibre-action': 'auto-apply', 'aria-pressed': m2.policy.autoApplyUndoable ? 'true' : 'false', disabled: busy, onClick: function () { if (actions.current.toggleAutoApply) actions.current.toggleAutoApply() }, style: Object.assign({}, actionBtn, { border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))' }) }, m2.policy.autoApplyUndoable ? t2('本会话自动应用：开', 'Session auto-apply: on') : t2('本会话自动应用：关（默认确认）', 'Session auto-apply: off (confirm by default)'))
         ) : null,
-        m2 && m2.policy.allowNativeAiDelegation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.18))', flex: '0 0 auto' } },
+        m2 && m2.policy.allowNativeAiDelegation ? h('div', { style: { padding: '3px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.18))', flex: '0 0 auto' } },
           h('button', { type: 'button', 'data-geolibre-action': 'delegation-consent', 'aria-pressed': m2.policy.sessionDelegationAllowed ? 'true' : 'false', disabled: busy || state.m2Busy === 'setDelegationConsent', onClick: function () { if (actions.current.runM2Action) actions.current.runM2Action('setDelegationConsent', { allowDelegation: !m2.policy.sessionDelegationAllowed }) }, style: actionBtn }, m2.policy.sessionDelegationAllowed ? t2('原生助手委派（本会话）：开 — 使用 GeoLibre 自己的模型与额度', 'Native assistant delegation (this session): on — uses GeoLibre\'s own model and quota') : t2('原生助手委派（本会话）：关（默认）', 'Native assistant delegation (this session): off (default)')),
           h('span', { style: { opacity: 0.65 } }, t2('打开即确认使用 GeoLibre 自己的模型与额度；代码执行确认仍只在 GeoLibre 界面由你作出，DSH 不能代批。', 'Switching on confirms use of GeoLibre\'s own model and quota; code-execution confirmations stay in the GeoLibre UI and can never be approved by DSH.'))
         ) : null,
@@ -794,7 +831,7 @@ window.__ModuleLoader__.load({
                     var opts = state.handoffOptions || { layerIds: [], fields: {} }
                     var checked = opts.layerIds.indexOf(l.id) >= 0
                     var picked = opts.fields && Array.isArray(opts.fields[l.id]) ? opts.fields[l.id] : []
-                    return h('div', { key: l.id, style: { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.2))', borderRadius: 4, padding: '2px 4px' } },
+                    return h('div', { key: l.id, style: { border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2))', borderRadius: 4, padding: '2px 4px' } },
                       h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
                         h('input', { type: 'checkbox', checked: checked, disabled: state.handoffBusy, onChange: function () { if (actions.current.toggleHandoffLayer) actions.current.toggleHandoffLayer(l.id) } }),
                         h('span', null, '[' + l.id + '] ' + l.name + ' · ' + l.type + ' · ' + l.featureCount + t2(' 条要素', ' features'))),
@@ -854,7 +891,7 @@ window.__ModuleLoader__.load({
                 h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, String(sn.id) + ' · ' + String(sn.reason || '') + ' · ' + String(sn.label || '') + ' · ' + String(sn.bytes || 0) + 'B · r' + String(sn.docRevision ?? '?')),
                 h('button', { type: 'button', 'data-geolibre-action': 'snapshot-restore', onClick: function () { if (actions.current.requestRestore) actions.current.requestRestore(sn) }, style: actionBtn }, t2('恢复', 'Restore')))
             })),
-          state.restoreConfirm ? h('div', { role: 'alertdialog', 'aria-label': t2('确认恢复快照', 'Confirm snapshot restore'), 'data-geolibre-restore-confirm': 'm2', style: { marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.25))' } },
+          state.restoreConfirm ? h('div', { role: 'alertdialog', 'aria-label': t2('确认恢复快照', 'Confirm snapshot restore'), 'data-geolibre-restore-confirm': 'm2', style: { marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25))' } },
             h('div', { style: { marginBottom: 4 } }, t2('将先保存当前状态为 pre-restore 快照，再把文档恢复为 ', 'The current state will be kept as a pre-restore snapshot, then the document will be restored to ') + String(state.restoreConfirm.id) + t2('（生成一个新修订，不直接写项目文件）。', ' (new revision; project file is not written).')),
             h('div', { style: { display: 'flex', gap: 8 } },
               h('button', { type: 'button', 'data-geolibre-action': 'restore-confirm', disabled: busy, onClick: function () { if (actions.current.confirmRestore) actions.current.confirmRestore() }, style: actionBtn }, t2('确认恢复', 'Confirm restore')),
@@ -886,7 +923,7 @@ window.__ModuleLoader__.load({
         onClick: () => { try { ctx.sidebarRight.openTab(KIND) } catch (e) { console.error('[geolibre-workbench] openTab failed', e) } },
         style: {
           display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', cursor: 'pointer',
-          border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999,
+          border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', borderRadius: 999,
           background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, lineHeight: '20px',
         },
       }, 'GeoLibre 地图')
@@ -913,12 +950,12 @@ window.__ModuleLoader__.load({
         function openWorkbench() {
           try { ctx.sidebarRight.openTab('geolibre-workbench') } catch (e) { console.error('[geolibre-workbench] openTab failed', e) }
         }
-        const wrap = { border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.3))', borderRadius: 10, padding: 10, margin: '6px 0', maxWidth: 420, background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.05))' }
-        const btn = { padding: '4px 10px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12 }
+        const wrap = { border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3))', borderRadius: 10, padding: 10, margin: '6px 0', maxWidth: 420, background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,.05))' }
+        const btn = { padding: '4px 10px', cursor: 'pointer', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', borderRadius: 999, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12 }
         const title = info && info.summary ? String(info.summary) : (phase === 'result' ? 'GeoLibre 地图截图' : 'GeoLibre 地图…')
         return h('div', { 'data-geolibre-map-card': 'm1', style: wrap },
           h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 6 } }, title),
-          url ? h('img', { src: url, alt: 'GeoLibre 地图截图', style: { display: 'block', maxWidth: '100%', height: 'auto', borderRadius: 6, border: '1px solid var(--dsw-alias-border-primary, rgba(127,127,127,.2))' } }) : null,
+          url ? h('img', { src: url, alt: 'GeoLibre 地图截图', style: { display: 'block', maxWidth: '100%', height: 'auto', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2))' } }) : null,
           err ? h('div', { role: 'alert', style: { color: '#cc3a3a', fontSize: 12 } }, '图片加载失败：' + err) : null,
           !url && !err && attachment ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载地图截图…') : null,
           info && info.viewport ? h('div', { style: { fontSize: 12, opacity: 0.7, marginTop: 6 } },
@@ -944,7 +981,14 @@ window.__ModuleLoader__.load({
             // LocaleRuntime.subscribe(fn: () => void) passes NO argument: read the current snapshot.
             return ctx.locale.subscribe(function () {
               const snap = ctx.locale.getLocale()
-              LANG = String(snap && snap.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
+              const next = String(snap && snap.active || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
+              if (next === LANG) return
+              for (const guard of [...LANG_GUARDS]) {
+                const reason = guard()
+                if (reason) { notifyReloadBlocked(reason); return }
+              }
+              notifyReloadBlocked('')
+              LANG = next
               for (const fn of [...LANG_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
             })
           }, 'geolibre-workbench: locale follow')
@@ -956,6 +1000,11 @@ window.__ModuleLoader__.load({
           function applyTheme() {
             const next = readScheme()
             if (next === THEME) return
+            for (const guard of [...THEME_GUARDS]) {
+              const reason = guard()
+              if (reason) { notifyReloadBlocked(reason); return }
+            }
+            notifyReloadBlocked('')
             THEME = next
             for (const fn of [...THEME_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
           }

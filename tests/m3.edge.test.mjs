@@ -542,7 +542,7 @@ test('buildContextPack metadata, screenshot flag, counts and catalog copy are co
   assert.deepEqual(Object.keys(out.catalog.layers[0]).sort(), ['featureCount', 'fields', 'fieldsTruncated', 'id', 'name', 'redactedFields', 'type', 'visible'])
   assert.match(out.text, /docRevision 0/)
   assert.match(out.text, /工作区文件：data\/a\.geolibre/)
-  assert.match(out.text, /地图截图：本消息附有地图截图/)
+  assert.match(out.text, /地图截图：未附（截图不可用）/)
   // Default screenshot projection when attached by the Host
   const attached = buildContextPack({ ...base, options: { includeScreenshot: true } })
   attached.pack.screenshot = { requested: true, width: 800, height: 600, bytes: 1234, attached: true }
@@ -618,7 +618,7 @@ test('formatContextText renders a minimal pack without throwing and escapes row 
   assert.match(text, /── 图层 \[a\] 「Alpha」：字段白名单 （未选字段）；属性行 0 \/ 总要素 4 条/)
   assert.ok(text.includes('   {"note":"line1\\nline2 \\"quoted\\" \\\\ slash","n":1}'))
   assert.equal(text.split('\n').filter(line => line.startsWith('   ')).length, 1)
-  assert.match(text, /地图截图：本消息附有地图截图/)
+  assert.match(text, /地图截图：未附（截图不可用）/)
   assert.match(text, /警告：w1；w2/)
 })
 
@@ -631,14 +631,14 @@ test('formatContextText hard-caps oversized packs at maxTextChars with a truncat
   }
   const text = formatContextText(pack)
   assert.ok(text.length <= C.maxTextChars)
-  assert.equal(text.length, C.maxTextChars - 20 + '\n…（上下文过长，已截断）'.length)
-  assert.equal(text.length, 13993)
-  assert.ok(text.endsWith('\n…（上下文过长，已截断）'))
-  assert.ok(!text.includes('注：以上图层名')) // notice is cut away by the hard cap
+  assert.equal(text.length, C.maxTextChars)
+  assert.ok(text.includes('\n…（上下文过长，已截断）\n'))
+  assert.ok(text.endsWith('发送前请检查预览。')) // the unsafe-data notice always survives
+  assert.ok(text.includes('注：以上图层名'))
   // Under the cap the text is returned untouched
   const small = formatContextText({ layers: [] })
   assert.ok(small.length < C.maxTextChars)
-  assert.ok(small.endsWith('或任何密钥。'))
+  assert.ok(small.endsWith('发送前请检查预览。'))
 })
 
 // ── diffProjects ───────────────────────────────────────────────────────────
@@ -762,8 +762,8 @@ test('diffProjects uses project.styles fallback, ignores reordered style values 
   assert.equal(diffProjects(before, layerStyleWins).rows[0].changes[0].after, '#333333')
   const nestedA = makeProject(structuredClone(layers), { styles: { x: { labels: { size: 10, color: '#000000' } } } })
   const nestedB = makeProject(structuredClone(layers), { styles: { x: { labels: { color: '#000000', size: 10 } } } })
-  // Style comparison is JSON key-order sensitive for nested values, reported as one style.labels change
-  assert.deepEqual(diffProjects(nestedA, nestedB).rows[0].changes.map(c => c.field), ['style.labels'])
+  // Nested object key order alone does not change the document.
+  assert.equal(diffProjects(nestedA, nestedB).changed, false)
   const longA = structuredClone(layers); longA[0].name = 'a'.repeat(300); const longB = structuredClone(layers); longB[0].name = 'b'.repeat(300)
   const longRows = diffProjects(makeProject(longA), makeProject(longB)).rows[0].changes[0]
   assert.equal(longRows.before.length, 120)
@@ -834,8 +834,9 @@ test('diffProjects keeps only the last duplicate-id layer in its maps', () => {
   const after = structuredClone(before)
   after.layers[0].name = 'First edited'
   const d = diffProjects(before, after)
-  assert.equal(d.changed, false) // fingerprint sees the edit, but the id map keeps the later duplicate
-  assert.equal(d.opCount, 0)
+  // Editing the first of two duplicate ids is still a document change.
+  assert.equal(d.changed, true)
+  assert.equal(d.opCount, 1)
 })
 
 // ── delegation helpers ────────────────────────────────────────────────────
@@ -976,10 +977,12 @@ test('buildDelegationPrompt renders defaults, layer summaries capped at 12 field
 
 test('buildDelegationPrompt truncates oversized prompts to under 6000 chars with a marker', () => {
   const big = buildDelegationPrompt({ taskId: 'dlg-big', goal: 'g'.repeat(7000), maxSeconds: 60, docRevision: 1 })
-  assert.equal(big.length, 5987)
   assert.ok(big.length < 6000)
-  assert.ok(big.endsWith('\n…（已截断）'))
-  assert.ok(!big.includes('可审查、可拒绝、可撤销的提案'))
+  assert.ok(big.length > 5500)
+  assert.ok(big.includes('执行规则：'))
+  assert.ok(big.endsWith('作为可审查、可拒绝、可撤销的提案交给用户。'), 'mandatory rules survive an oversized goal')
+  assert.ok(big.includes('不要安装插件'))
+  assert.ok(big.includes('请等待用户在 GeoLibre 界面确认'))
   const near = buildDelegationPrompt({ taskId: 'dlg-near', goal: 'small', maxSeconds: 60, docRevision: 1 })
   assert.ok(near.length < 6000)
   assert.ok(near.endsWith('作为可审查、可拒绝、可撤销的提案交给用户。'))

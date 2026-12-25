@@ -884,7 +884,8 @@ test('snapshot rotation keeps only history.maxSnapshots newest entries and forge
   assert.deepEqual(listed.json.snapshots.map((s) => s.id), [ids[2], ids[1]])
   assert.deepEqual(listed.json.snapshots.map((s) => s.label), ['Third', 'Second'])
 
-  const dir = path.join(host.dataDir, 'snapshots', 'unbound')
+  const { sha256Hex } = await import('../m2.js')
+  const dir = path.join(host.dataDir, 'snapshots', 'unbound-' + sha256Hex('session:session-test').slice(0, 16))
   const files = fs.readdirSync(dir).sort()
   assert.deepEqual(files, ['index.json', ids[1] + '.json', ids[2] + '.json'].sort())
   assert.equal(fs.existsSync(path.join(dir, ids[0] + '.json')), false)
@@ -963,15 +964,17 @@ test('audit route serves session and project scopes and entries are persisted as
   // The project-scoped response is exactly what is stored on disk as JSON Lines.
   const auditDir = path.join(host.dataDir, 'audit')
   const auditFiles = fs.readdirSync(auditDir).filter((f) => f.endsWith('.jsonl')).sort()
-  assert.ok(auditFiles.includes('unbound.jsonl'), auditFiles.join(','))
-  const projectFile = auditFiles.find((f) => f !== 'unbound.jsonl')
+  const { sha256Hex } = await import('../m2.js')
+  const unboundName = 'unbound-' + sha256Hex('session:' + SESSION).slice(0, 16) + '.jsonl'
+  assert.ok(auditFiles.includes(unboundName), auditFiles.join(','))
+  const projectFile = auditFiles.find((f) => f !== unboundName)
   assert.ok(projectFile)
   const lines = fs.readFileSync(path.join(auditDir, projectFile), 'utf8').split('\n').filter((l) => l.trim())
   const parsed = lines.map((line) => JSON.parse(line))
   assert.ok(parsed.length >= 5)
   assert.deepEqual(projectAudit.json.entries, parsed.slice(-200))
   assert.ok(parsed.some((e) => e.action === 'saveAs' && e.sessionId === SESSION))
-  const unbound = fs.readFileSync(path.join(auditDir, 'unbound.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).map((line) => JSON.parse(line))
+  const unbound = fs.readFileSync(path.join(auditDir, unboundName), 'utf8').split('\n').filter((l) => l.trim()).map((line) => JSON.parse(line))
   assert.ok(unbound.some((e) => e.action === 'change.apply' && e.proposalId === preview.proposalId))
 
   const explicitSession = await host.api('GET', '/geolibre-m1/audit?sessionId=' + SESSION + '&scope=session')

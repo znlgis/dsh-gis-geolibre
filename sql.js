@@ -29,7 +29,7 @@ export function sqlTokenize(text) {
     if (ch === '"') {
       const end = text.indexOf('"', i + 1)
       if (end < 0) throw sqlError('E_VALIDATION', 'Unterminated quoted identifier.')
-      tokens.push({ t: 'id', v: text.slice(i + 1, end) }); i = end + 1; continue
+      tokens.push({ t: 'id', v: text.slice(i + 1, end), q: true }); i = end + 1; continue
     }
     const rest = text.slice(i)
     let m = rest.match(/^\d+(?:\.\d+)?(?![\w])/)
@@ -43,14 +43,20 @@ export function sqlTokenize(text) {
   return tokens
 }
 
-function sqlLikeToRegex(pattern) {
-  let out = ''
-  for (const ch of String(pattern)) {
-    if (ch === '%') out += '.*'
-    else if (ch === '_') out += '.'
-    else out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// Linear-time (prefix + greedy backtracking) LIKE: the old RegExp translation
+// turned every % into .* and allowed catastrophic backtracking on
+// 'a%a%a%a%b' against long property values, blocking the whole Host process.
+function sqlLikeMatch(value, pattern) {
+  const s = String(value).toLowerCase(), p = String(pattern).toLowerCase()
+  let si = 0, pi = 0, star = -1, mark = 0
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === '_' || p[pi] === s[si])) { si += 1; pi += 1 }
+    else if (pi < p.length && p[pi] === '%') { star = pi++; mark = si }
+    else if (star >= 0) { pi = star + 1; si = ++mark }
+    else return false
   }
-  return new RegExp('^' + out + '$', 'i')
+  while (pi < p.length && p[pi] === '%') pi += 1
+  return pi === p.length
 }
 function sqlEq(a, b) {
   if (a === null || a === undefined || b === null) return false
@@ -59,16 +65,19 @@ function sqlEq(a, b) {
   return String(a) === String(b) || ((typeof a === 'number' || typeof b === 'number') && Number(a) === Number(b))
 }
 function sqlCompare(a, b) {
-  if (a === null || a === undefined) return null
+  if (a === null || a === undefined || b === null || b === undefined) return null
   if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0
   const sa = String(a), sb = String(b)
   return sa < sb ? -1 : sa > sb ? 1 : 0
 }
 function sqlTruthy(v) { return !(v === null || v === undefined || v === false || v === 0 || v === '') }
+function sqlLogical(v) { return v === null || v === undefined ? null : sqlTruthy(v) }
+function sqlAnd(a, b) { return a === false || b === false ? false : (a === null || b === null ? null : true) }
+function sqlOr(a, b) { return a === true || b === true ? true : (a === null || b === null ? null : false) }
 function sqlNum(v) { if (typeof v === 'number') return v; if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) ? n : null }
 
 class SqlParser {
-  constructor(toks) { this.toks = toks; this.i = 0 }
+  constructor(toks) { this.toks = toks; this.i = 0; this.depth = 0 }
   peek(n) { return this.toks[this.i + (n || 0)] }
   next() { return this.toks[this.i++] }
   isKw(w, n) { const t = this.peek(n || 0); return !!t && t.t === 'id' && String(t.v).toUpperCase() === w }
@@ -83,7 +92,9 @@ class SqlParser {
   parseExpr() { return this.parseOr() }
   parseOr() { let l = this.parseAnd(); while (this.acceptKw('OR')) l = { k: 'logic', op: 'OR', l, r: this.parseAnd() }; return l }
   parseAnd() { let l = this.parseNot(); while (this.acceptKw('AND')) l = { k: 'logic', op: 'AND', l, r: this.parseNot() }; return l }
-  parseNot() { if (this.acceptKw('NOT')) return { k: 'not', e: this.parseNot() }; return this.parseCmp() }
+  enter() { this.depth += 1; if (this.depth > 64) throw sqlError('E_VALIDATION', 'SQL expression is nested too deeply (limit 64).') }
+  leave() { this.depth -= 1 }
+  parseNot() { if (this.acceptKw('NOT')) { this.enter(); try { return { k: 'not', e: this.parseNot() } } finally { this.leave() } } return this.parseCmp() }
   parseCmp() {
     const l = this.parseAdd()
     if (this.acceptKw('IS')) { const neg = this.acceptKw('NOT'); this.expectKw('NULL'); return { k: 'isnull', e: l, neg } }
@@ -102,17 +113,17 @@ class SqlParser {
   }
   parseAdd() { let l = this.parseMul(); for (;;) { if (this.acceptOp('+')) l = { k: 'arith', op: '+', l, r: this.parseMul() }; else if (this.acceptOp('-')) l = { k: 'arith', op: '-', l, r: this.parseMul() }; else break } return l }
   parseMul() { let l = this.parseUnary(); for (;;) { if (this.acceptOp('*')) l = { k: 'arith', op: '*', l, r: this.parseUnary() }; else if (this.acceptOp('/')) l = { k: 'arith', op: '/', l, r: this.parseUnary() }; else if (this.acceptOp('%')) l = { k: 'arith', op: '%', l, r: this.parseUnary() }; else break } return l }
-  parseUnary() { if (this.acceptOp('-')) return { k: 'neg', e: this.parseUnary() }; if (this.acceptOp('+')) return this.parseUnary(); return this.parsePrimary() }
+  parseUnary() { if (this.acceptOp('-')) { this.enter(); try { return { k: 'neg', e: this.parseUnary() } } finally { this.leave() } } if (this.acceptOp('+')) { this.enter(); try { return this.parseUnary() } finally { this.leave() } } return this.parsePrimary() }
   parsePrimary() {
     const t = this.peek()
     if (!t) throw sqlError('E_VALIDATION', 'Unexpected end of SQL expression.')
-    if (t.v === '(') { this.i += 1; const e = this.parseExpr(); this.expectOp(')'); return e }
+    if (t.t === 'op' && t.v === '(') { this.i += 1; this.enter(); try { const e = this.parseExpr(); this.expectOp(')'); return e } finally { this.leave() } }
     if (t.t === 'num') { this.i += 1; return { k: 'lit', v: t.v } }
     if (t.t === 'str') { this.i += 1; return { k: 'lit', v: t.v } }
     if (t.t === 'id') {
       const up = String(t.v).toUpperCase()
-      if (up === 'NULL') { this.i += 1; return { k: 'lit', v: null } }
-      if (up === 'TRUE' || up === 'FALSE') { this.i += 1; return { k: 'lit', v: up === 'TRUE' } }
+      if (!t.q && up === 'NULL') { this.i += 1; return { k: 'lit', v: null } }
+      if (!t.q && (up === 'TRUE' || up === 'FALSE')) { this.i += 1; return { k: 'lit', v: up === 'TRUE' } }
       if (this.isOp('(', 1)) {
         this.i += 2
         const fn = up
@@ -124,6 +135,7 @@ class SqlParser {
         this.expectOp(')')
         if (SQL_AGG.has(fn)) {
           if (star && fn !== 'COUNT') throw sqlError('E_UNSUPPORTED', 'Only COUNT(*) accepts *.')
+          if (star && distinct) throw sqlError('E_UNSUPPORTED', 'COUNT(DISTINCT *) is not supported.')
           if (!star && args.length !== 1) throw sqlError('E_VALIDATION', fn + ' takes exactly one argument.')
         } else if (star || args.length === 0) throw sqlError('E_VALIDATION', fn + ' needs arguments.')
         return { k: 'call', fn, args, distinct, star }
@@ -187,27 +199,34 @@ function evalExpr(node, row, groupRows) {
       return node.op === '<' ? c < 0 : node.op === '>' ? c > 0 : node.op === '<=' ? c <= 0 : c >= 0
     }
     case 'logic': {
-      const a = sqlTruthy(evalExpr(node.l, row, groupRows))
-      if (node.op === 'AND') return a ? sqlTruthy(evalExpr(node.r, row, groupRows)) : false
-      return a ? true : sqlTruthy(evalExpr(node.r, row, groupRows))
+      // Three-valued logic: NULL means UNKNOWN, not FALSE.
+      const a = sqlLogical(evalExpr(node.l, row, groupRows))
+      const b = sqlLogical(evalExpr(node.r, row, groupRows))
+      return node.op === 'AND' ? sqlAnd(a, b) : sqlOr(a, b)
     }
-    case 'not': return !sqlTruthy(evalExpr(node.e, row, groupRows))
+    case 'not': {
+      const v = sqlLogical(evalExpr(node.e, row, groupRows))
+      return v === null ? null : !v
+    }
     case 'isnull': { const v = evalExpr(node.e, row, groupRows); const isn = v === null || v === undefined; return node.neg ? !isn : isn }
     case 'like': {
-      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
-      const p = evalExpr(node.pattern, row, groupRows); if (p === null || p === undefined) return false
-      const hit = sqlLikeToRegex(String(p)).test(String(v)); return node.neg ? !hit : hit
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return null
+      const p = evalExpr(node.pattern, row, groupRows); if (p === null || p === undefined) return null
+      const hit = sqlLikeMatch(String(v), String(p)); return node.neg ? !hit : hit
     }
     case 'in': {
-      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return null
       let hit = false
-      for (const x of node.vals) { const vv = evalExpr(x, row, groupRows); if (sqlEq(v, vv)) { hit = true; break } }
+      let sawNull = false
+      for (const x of node.vals) { const vv = evalExpr(x, row, groupRows); if (vv === null || vv === undefined) { sawNull = true; continue } if (sqlEq(v, vv)) { hit = true; break } }
+      if (!hit && sawNull) return null
       return node.neg ? !hit : hit
     }
     case 'between': {
-      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return false
+      const v = evalExpr(node.e, row, groupRows); if (v === null || v === undefined) return null
       const a = evalExpr(node.a, row, groupRows), b = evalExpr(node.b, row, groupRows)
       const l = sqlCompare(v, a), r = sqlCompare(v, b)
+      if (l === null || r === null) return null
       const hit = l !== null && r !== null && l >= 0 && r <= 0
       return node.neg ? !hit : hit
     }
@@ -251,7 +270,7 @@ function evalAgg(node, rows) {
   throw sqlError('E_UNSUPPORTED', 'Unsupported aggregate ' + fn)
 }
 
-function validateRefs(nodes, schemaCols, qualified, aliases) {
+function validateRefs(nodes, schemaCols, qualified, aliases, ambiguous = new Set()) {
   const refs = []
   for (const n of nodes) collectCols(n, refs)
   for (const ref of refs) {
@@ -261,6 +280,7 @@ function validateRefs(nodes, schemaCols, qualified, aliases) {
     } else {
       const nm = String(ref.name).toLowerCase()
       if (!schemaCols.has(nm) && !aliases.has(nm)) throw sqlError('E_VALIDATION', 'Unknown column ' + ref.name + '. Available: ' + [...schemaCols].join(', '))
+      if (ambiguous.has(nm)) throw sqlError('E_VALIDATION', 'Ambiguous column ' + ref.name + '. Qualify it with a table alias.')
     }
   }
 }
@@ -347,12 +367,18 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
     return { alias: rf.alias, cols: tableColumns(rawRows), rows: rawRows }
   })
   const base = resolved[0]
-  function qualify(alias, props) {
+  // A bare column name present in more than one joined source is ambiguous;
+  // only unique names are exposed unqualified. Left-side values win on merge
+  // so a LEFT JOIN's NULL right side never masks a real left column.
+  const lowerCols = resolved.map(r => new Set(r.cols.map(c => String(c).toLowerCase())))
+  function columnOwners(lowerName, upto) { let n = 0; for (let k = 0; k <= upto; k++) if (lowerCols[k].has(lowerName)) n += 1; return n }
+  function allOwners(lowerName) { return columnOwners(lowerName, resolved.length - 1) }
+  function qualify(alias, props, owners) {
     const o = {}
-    for (const [k, v] of Object.entries(props)) { o[k] = v; o[alias + '.' + k] = v }
+    for (const [k, v] of Object.entries(props)) { if (owners(k.toLowerCase()) === 1) o[k] = v; o[alias + '.' + k] = v }
     return o
   }
-  let joined = base.rows.map(r => qualify(base.alias, r))
+  let joined = base.rows.map(r => qualify(base.alias, r, allOwners))
   for (let ji = 0; ji < joins.length; ji++) {
     const j = joins[ji], right = resolved[ji + 1]
     if (joined.length * right.rows.length > 2000000) throw sqlError('E_TOO_LARGE', 'JOIN would evaluate ' + (joined.length * right.rows.length) + ' row pairs (limit 2,000,000). Add a WHERE filter or use a smaller layer.')
@@ -360,10 +386,10 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
     for (const lr of joined) {
       let any = false
       for (const rr of right.rows) {
-        const merged = Object.assign({}, lr, qualify(right.alias, rr))
+        const merged = Object.assign({}, lr, qualify(right.alias, rr, allOwners))
         if (sqlTruthy(evalExpr(j.on, merged, null))) { next.push(merged); any = true }
       }
-      if (!any && j.kind === 'LEFT') next.push(Object.assign({}, lr, qualify(right.alias, nullRight(right.cols))))
+      if (!any && j.kind === 'LEFT') next.push(Object.assign({}, lr, qualify(right.alias, nullRight(right.cols), allOwners)))
     }
     joined = next
   }
@@ -391,8 +417,9 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
   const aliases = new Set(columns.map(c => String(c).toLowerCase()))
   // Output aliases are only addressable in ORDER BY (documented subset);
   // SELECT/WHERE/GROUP BY/HAVING must reference real source columns.
-  validateRefs([...items.map(i => i.expr), where, having, ...groupBy].filter(Boolean), schemaCols, qualified, new Set())
-  validateRefs(orderBy.map(o => o.e).filter(Boolean), schemaCols, qualified, aliases)
+  const ambiguous = new Set([...schemaCols].filter(c => allOwners(c) > 1))
+  validateRefs([...items.map(i => i.expr), where, having, ...groupBy].filter(Boolean), schemaCols, qualified, new Set(), ambiguous)
+  validateRefs(orderBy.map(o => o.e).filter(Boolean), schemaCols, qualified, aliases, ambiguous)
   // JOIN ... ON may reference qualified or bare columns of any table joined so far.
   for (let ji = 0; ji < joins.length; ji++) {
     const jSchema = new Set(), jQualified = new Set()
@@ -402,10 +429,11 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
         jQualified.add((resolved[ri].alias + '.' + c).toLowerCase())
       }
     }
-    validateRefs([joins[ji].on], jSchema, jQualified, new Set())
+    const jAmbiguous = new Set([...jSchema].filter(c => columnOwners(c, ji + 1) > 1))
+    validateRefs([joins[ji].on], jSchema, jQualified, new Set(), jAmbiguous)
   }
 
-  const aggregate = items.some(i => hasAgg(i.expr)) || groupBy.length > 0 || hasAgg(having) || orderBy.some(o => hasAgg(o.e))
+  const aggregate = items.some(i => hasAgg(i.expr)) || groupBy.length > 0 || having != null || orderBy.some(o => hasAgg(o.e))
 
   function projectRow(rep, groupRows) {
     const out = {}

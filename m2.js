@@ -377,10 +377,12 @@ function scrubLegendRefs(project, layerId) {
 // ── ops ─────────────────────────────────────────────────────────────────────
 function getLayer(project, layerId, index, opName) {
   if (typeof layerId !== 'string' || !layerId) throw opErr(index, opName, 'layerId is required')
+  if (isUnsafeKey(layerId)) throw opErr(index, opName, 'layerId is not allowed: ' + layerId)
   const layer = Array.isArray(project.layers) ? project.layers.find(l => l && l.id === layerId) : null
   if (!layer) throw opErr(index, opName, 'layer not found: ' + layerId, 'E_VALIDATION')
   return layer
 }
+function isUnsafeKey(value) { return value === '__proto__' || value === 'constructor' || value === 'prototype' }
 function opErr(index, op, reason, code = 'E_VALIDATION') {
   return new M2Error(code, 'op[' + index + '] ' + op + ': ' + reason, { opIndex: index, op, reason })
 }
@@ -432,6 +434,10 @@ export function applyChangeOps(project, ops) {
   if (ops.length > 64) throw new M2Error('E_TOO_LARGE', 'A proposal may contain at most 64 ops', { maxOps: 64 })
   const next = clone(project)
   next.layers = Array.isArray(next.layers) ? next.layers : []
+  for (const layer of next.layers) {
+    if (!isPlain(layer) || typeof layer.id !== 'string' || !layer.id) throw new M2Error('E_VALIDATION', 'Project contains a layer without a valid string id')
+    if (isUnsafeKey(layer.id)) throw new M2Error('E_VALIDATION', 'Project contains a reserved layer id: ' + layer.id)
+  }
   const rows = []
   const warnings = []
   for (let i = 0; i < ops.length; i++) {
@@ -503,6 +509,7 @@ export function applyChangeOps(project, ops) {
         if (spec.source !== undefined && !isPlain(spec.source)) throw opErr(i, name, 'source must be an object')
         spec.name = spec.name || spec.id
         spec.visible = spec.visible !== false
+        // Existing contract: non-numeric opacity falls back to the default 1.
         spec.opacity = isFiniteNumber(spec.opacity) ? spec.opacity : 1
         spec.metadata = spec.metadata || {}
         spec.source = spec.source || { type: 'geojson' }

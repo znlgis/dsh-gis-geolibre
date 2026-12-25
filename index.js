@@ -14,13 +14,12 @@
  */
 import http from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createReadStream, readFileSync } from 'node:fs'
-import { stat, readFile, writeFile, rename, mkdir, appendFile, unlink, open } from 'node:fs/promises'
+import { createReadStream, readFileSync, realpathSync } from 'node:fs'
+import { stat, lstat, realpath, readFile, writeFile, rename, mkdir, appendFile, unlink, open } from 'node:fs/promises'
 import path from 'node:path'
 import { runReadOnlySql } from './sql.js'
 import { applyChangeOps, clone as m2clone, documentFingerprint, viewFingerprint, M2Error, sha256Hex } from './m2.js'
 import { GWB_PROTOCOL_VERSION, M3_LIMITS, normalizeAssistantState, buildContextPack, formatContextText, diffProjects, normalizeBudget, normalizeDelegationGoal, normalizeScopeLayers, buildDelegationPrompt, delegationWriteSummary, describeLayerSchema } from './m3.js'
-import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 
@@ -75,11 +74,11 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > limit) throw Object.assign(new Error('Request body too large'), { status: 413 })
+    if (size > limit) throw Object.assign(new Error('Request body too large'), { status: 413, code: 'E_TOO_LARGE' })
     chunks.push(chunk)
   }
   if (size === 0) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw Object.assign(new Error('Request body is not valid JSON'), { status: 400, code: 'E_VALIDATION' }) }
 }
 
 function contentDispositionNamed(name) {
@@ -136,21 +135,49 @@ export async function apply(ctx, config = {}) {
     startedAt: new Date().toISOString(),
   }
 
-  const workspaceRoots = (Array.isArray(cfg.workspaceRoots) ? cfg.workspaceRoots : []).map(r => path.resolve(String(r))).filter(Boolean)
+  // Resolve symlinks/junctions and Windows 8.3 short names before comparing
+  // paths. A lexical prefix check alone would let a workspace link escape.
+  const realpathNative = typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync
+  const comparePath = (value) => process.platform === 'win32' ? value.toLowerCase() : value
+  function canonicalPath(input) {
+    const resolved = path.resolve(String(input))
+    const tail = []
+    let cursor = resolved
+    for (;;) {
+      try { return path.join(realpathNative(cursor), ...tail.reverse()) } catch (err) {
+        if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err
+        const parent = path.dirname(cursor)
+        if (parent === cursor) return resolved
+        tail.push(path.basename(cursor))
+        cursor = parent
+      }
+    }
+  }
+  function pathStartsWith(candidate, root) {
+    const normalized = comparePath(candidate)
+    const prefix = comparePath(root)
+    return normalized === prefix || normalized.startsWith(prefix.endsWith(path.sep) ? prefix : prefix + path.sep)
+  }
+  const workspaceRoots = [...new Set((Array.isArray(cfg.workspaceRoots) ? cfg.workspaceRoots : [])
+    .filter(r => typeof r === 'string' && r.trim())
+    .map(r => canonicalPath(r)))].filter(Boolean)
 
   function resolveWorkspacePath(input) {
     if (typeof input !== 'string' || !input.trim()) throw Object.assign(new Error('path is required'), { code: 'E_VALIDATION' })
     if (workspaceRoots.length === 0) throw Object.assign(new Error('No workspaceRoots are configured for the GeoLibre workbench'), { code: 'E_PERMISSION' })
-    const candidate = path.isAbsolute(input) ? path.resolve(input) : path.resolve(workspaceRoots[0], input)
-    const allowed = workspaceRoots.some(root => candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : root + path.sep))
-    if (!allowed) throw Object.assign(new Error('Path is outside the authorized workspace roots: ' + input), { code: 'E_PERMISSION' })
+    if (input.includes('\0')) throw Object.assign(new Error('path contains a NUL byte'), { code: 'E_VALIDATION' })
+    const requested = path.isAbsolute(input) ? path.resolve(input) : path.resolve(workspaceRoots[0], input)
+    let candidate
+    try { candidate = canonicalPath(requested) } catch (err) { throw Object.assign(new Error('Invalid path: ' + input), { code: 'E_VALIDATION' }) }
+    if (!workspaceRoots.some(root => pathStartsWith(candidate, root))) throw Object.assign(new Error('Path is outside the authorized workspace roots: ' + input), { code: 'E_PERMISSION' })
     return candidate
   }
 
   function relativeWorkspacePath(p) {
     for (const root of workspaceRoots) {
-      const prefix = root.endsWith(path.sep) ? root : root + path.sep
-      if (p.startsWith(prefix)) return p.slice(prefix.length).split(path.sep).join('/')
+      if (!pathStartsWith(p, root)) continue
+      if (comparePath(p) === comparePath(root)) return '.'
+      return p.slice(root.length).replace(/^[\\/]+/, '').split(path.sep).join('/')
     }
     return p
   }
@@ -180,8 +207,11 @@ export async function apply(ctx, config = {}) {
         const resolved = resolveWorkspacePath(rel)
         replacement = mintGrant(resolved).url
       } catch (err) { /* leave unresolvable placeholder for GeoLibre to report */ }
-      out = out.slice(0, start) + replacement + out.slice(end)
-      idx = out.indexOf('dshgl://workspace/', start + replacement.length)
+      out = out.slice(0, idx) + replacement + out.slice(end)
+      // Search after the freshly inserted URL, not after the old start offset:
+      // a replacement is usually longer than the placeholder, so `start + length`
+      // would skip an immediately following placeholder (including compact JSON).
+      idx = out.indexOf('dshgl://workspace/', idx + replacement.length)
     }
     return out
   }
@@ -224,20 +254,35 @@ export async function apply(ctx, config = {}) {
     try { return sha256Hex(await readFile(filePath)) } catch (err) { if (err?.code === 'ENOENT') return null; throw err }
   }
 
-  function projectKey(projectPath) {
-    if (!projectPath) return 'unbound'
+  function unboundKey(sessionId) {
+    // Unsaved projects from different DSH sessions must not share snapshots.
+    return 'unbound-' + sha256Hex('session:' + String(sessionId || '')).slice(0, 16)
+  }
+  function projectKey(projectPath, sessionId) {
+    if (!projectPath) return unboundKey(sessionId)
     const normalized = path.resolve(String(projectPath))
     return sha256Hex(process.platform === 'win32' ? normalized.toLowerCase() : normalized).slice(0, 16)
   }
 
   // ── loopback GeoLibre origin ───────────────────────────────────────────────
   const grants = new Map()
+  const MAX_GRANTS = 2048
+  function pruneGrants() {
+    const now = Date.now()
+    for (const [id, g] of grants) {
+      if (g.expiresAt <= now) grants.delete(id)
+    }
+    // Bound live grants too (e.g. many long sessions minting preview URLs).
+    while (grants.size > MAX_GRANTS) grants.delete(grants.keys().next().value)
+  }
   function mintGrant(filePath) {
+    pruneGrants()
     const id = randomBytes(18).toString('hex')
     grants.set(id, { path: filePath, expiresAt: Date.now() + GRANT_TTL_MS })
     return { id, url: geoOrigin + '/r/' + id + '/' + encodeURIComponent(path.basename(filePath)) }
   }
   function mintMemoryGrant(project, filename = 'preview.geolibre') {
+    pruneGrants()
     const id = randomBytes(18).toString('hex')
     const body = typeof project === 'string' ? project : JSON.stringify(project)
     grants.set(id, { memory: body, filename, expiresAt: Date.now() + GRANT_TTL_MS })
@@ -245,6 +290,19 @@ export async function apply(ctx, config = {}) {
   }
 
   let geoOrigin = ''
+
+  // Serialize saves across connections that target the same file, so two tabs
+  // cannot both pass the hash check and then overwrite each other.
+  const targetWriteLocks = new Map()
+  function withTargetLock(target, fn) {
+    const key = process.platform === 'win32' ? canonicalPath(target).toLowerCase() : canonicalPath(target)
+    const prev = targetWriteLocks.get(key) || Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tail = next.then(() => {}, () => {})
+    targetWriteLocks.set(key, tail)
+    tail.then(() => { if (targetWriteLocks.get(key) === tail) targetWriteLocks.delete(key) })
+    return next
+  }
 
   function deploymentPolicy() {
     return {
@@ -283,13 +341,17 @@ export async function apply(ctx, config = {}) {
     let info = await stat(filePath).catch(() => null)
     if (info && info.isDirectory()) {
       filePath = path.join(filePath, 'index.html')
-      info = await stat(filePath).catch(() => null)
     }
-    if (!info || !info.isFile()) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('not found')
-      return
-    }
+    // Resolve the final target before serving: a symlink/junction inside the
+    // build directory must not expose files outside runtimeDir.
+    let realFile
+    try { realFile = await realpath(filePath) } catch { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('not found'); return }
+    if (!pathStartsWith(realFile, canonicalPath(runtimeDir))) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); res.end('forbidden'); return }
+    let handle
+    try { handle = await open(realFile, 'r') } catch { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('not found'); return }
+    let opened = null
+    try { info = await handle.stat() } catch (err) { await handle.close().catch(() => {}); throw err }
+    if (!info.isFile()) { await handle.close().catch(() => {}); res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('not found'); return }
     const ext = path.extname(filePath).toLowerCase()
     const headers = {
       'content-type': MIME[ext] ?? 'application/octet-stream',
@@ -297,13 +359,35 @@ export async function apply(ctx, config = {}) {
       'cache-control': ext === '.html' ? 'no-store' : 'public, max-age=60',
     }
     if (ext === '.html') headers['content-security-policy'] = 'frame-ancestors ' + dshOrigin + ' dsh-app://app'
-    res.writeHead(200, headers)
-    if (req.method === 'HEAD') { res.end(); return }
-    createReadStream(filePath).pipe(res)
+    if (req.method === 'HEAD') { await handle.close().catch(() => {}); res.writeHead(200, headers); res.end(); return }
+    // Stream from the already-open handle (not a second path lookup) and always
+    // attach an error listener, so a permission or I/O error cannot crash Host.
+    opened = handle
+    await new Promise((resolve) => {
+      let stream
+      try { stream = opened.createReadStream({ autoClose: true }); opened = null } catch (err) {
+        opened.close().catch(() => {})
+        opened = null
+        if (!res.headersSent) { res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }); res.end('read error') }
+        resolve()
+        return
+      }
+      stream.once('error', () => {
+        if (!res.headersSent) { res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }); res.end('read error') }
+        else if (!res.writableEnded) res.destroy()
+        resolve()
+      })
+      res.once('close', () => { stream.destroy(); resolve() })
+      res.once('finish', resolve)
+      res.writeHead(200, headers)
+      stream.pipe(res)
+    })
+    if (opened) await opened.close().catch(() => {})
   }
 
   function handleGeoRequest(req, res) {
-    const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+    let u
+    try { u = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }); res.end('bad request'); return }
     const pathname = u.pathname
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return
@@ -319,6 +403,7 @@ export async function apply(ctx, config = {}) {
       if (grant.expiresAt < Date.now()) { grants.delete(grantId); res.writeHead(410); res.end('grant expired'); return }
       const grantName = grant.path || grant.filename || 'preview.geolibre'
       const grantRead = grant.memory !== undefined ? Promise.resolve(Buffer.from(grant.memory, 'utf8')) : readFile(grant.path)
+      if (grant.memory !== undefined) grants.delete(grantId)
       grantRead.then(data => {
         const ext = path.extname(grantName).toLowerCase()
         const contentType = ext === '.json' || ext === '.geojson' || ext === '.geolibre' ? 'application/json; charset=utf-8' : 'application/octet-stream'
@@ -343,7 +428,7 @@ export async function apply(ctx, config = {}) {
     }
     serveStatic(req, res, pathname).catch(err => {
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('static error: ' + String(err?.message ?? err))
+      if (!res.writableEnded) res.end('static error')
     })
   }
 
@@ -601,30 +686,37 @@ export async function apply(ctx, config = {}) {
     return new Promise((resolve, reject) => {
       if (signal && signal.aborted) { reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })); return }
       const requestId = randomUUID()
+      let timer = null
+      const cleanup = () => {
+        if (timer) clearTimeout(timer)
+        if (signal) signal.removeEventListener('abort', onAbort)
+      }
       const onAbort = () => {
         conn.pending.delete(requestId)
-        clearTimeout(timer)
+        cleanup()
         reject(Object.assign(new Error('Cancelled while waiting for ' + method), { code: 'E_CANCELLED' }))
       }
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         conn.pending.delete(requestId)
-        if (signal) signal.removeEventListener('abort', onAbort)
+        cleanup()
         reject(Object.assign(new Error('Workbench did not answer ' + method + ' within ' + timeoutMs + ' ms'), { code: 'E_TIMEOUT' }))
       }, timeoutMs)
       if (signal) signal.addEventListener('abort', onAbort, { once: true })
-      conn.pending.set(requestId, { resolve, reject, timer, method, signal, onAbort })
+      conn.pending.set(requestId, { resolve, reject, timer, method, signal, onAbort, cleanup })
       try {
         conn.res.write('event: request\ndata: ' + JSON.stringify({ requestId, method, params: params ?? {} }) + '\n\n')
       } catch (err) {
-        clearTimeout(timer)
+        cleanup()
         conn.pending.delete(requestId)
-        if (signal) signal.removeEventListener('abort', onAbort)
         reject(Object.assign(new Error('Failed to write to workbench channel'), { code: 'E_NOT_CONNECTED' }))
       }
     })
   }
 
   function closeConnection(conn) {
+    conn.closed = true
+    if (conn.delegation) delegationTimerClear(conn.delegation)
+    conn.contextPreviews?.clear()
     if (conn.activePreview && conn.activePreview.status === 'preview') {
       conn.activePreview.status = 'discarded'
       conn.activePreview.discardReason = 'connection_closed'
@@ -632,11 +724,18 @@ export async function apply(ctx, config = {}) {
       conn.activePreview = null
     }
     for (const p of conn.pending.values()) {
-      clearTimeout(p.timer)
+      if (typeof p.cleanup === 'function') p.cleanup()
+      else clearTimeout(p.timer)
       p.reject(Object.assign(new Error('Workbench disconnected before answering ' + p.method), { code: 'E_NOT_CONNECTED' }))
     }
     conn.pending.clear()
-    if (connections.get(conn.clientId) === conn) connections.delete(conn.clientId)
+    if (connections.get(conn.clientId) === conn) {
+      connections.delete(conn.clientId)
+      // Session consent is scoped to the live workbench connection; a reload or
+      // closed tab must return to the safe default (auto-apply and delegation off).
+      if (![...connections.values()].some(c => c.sessionId === conn.sessionId)) sessionPolicies.delete(conn.sessionId)
+    }
+    try { if (conn.res && !conn.res.writableEnded && !conn.res.destroyed) conn.res.end() } catch { /* ignore */ }
   }
 
   async function handleEventsRoute(req, res) {
@@ -678,7 +777,8 @@ export async function apply(ctx, config = {}) {
     const pending = conn.pending.get(body.requestId)
     if (!pending) { sendJson(res, 200, { accepted: false }); return }
     conn.pending.delete(body.requestId)
-    clearTimeout(pending.timer)
+    if (typeof pending.cleanup === 'function') pending.cleanup()
+    else clearTimeout(pending.timer)
     if (body.ok) pending.resolve(body.result)
     else pending.reject(Object.assign(new Error(String(body.error ?? 'workbench error')), { code: 'E_WORKBENCH' }))
     sendJson(res, 200, { accepted: true })
@@ -704,7 +804,7 @@ export async function apply(ctx, config = {}) {
     const rec = { id: 'audit-' + randomUUID().slice(0, 8), at: new Date().toISOString(), ...entry }
     auditLog.push(rec)
     if (auditLog.length > 1000) auditLog.splice(0, auditLog.length - 1000)
-    const key = rec.projectPath ? projectKey(rec.projectPath) : 'unbound'
+    const key = rec.projectPath ? projectKey(rec.projectPath) : unboundKey(rec.sessionId)
     const file = path.join(auditDir, key + '.jsonl')
     auditWriteChain = auditWriteChain.then(async () => {
       await mkdir(auditDir, { recursive: true })
@@ -733,37 +833,70 @@ export async function apply(ctx, config = {}) {
     return rest
   }
   async function loadSnapshotIndex(key) {
-    const raw = await readFile(path.join(snapshotDir, key, 'index.json'), 'utf8').catch(() => '[]')
-    try { const parsed = JSON.parse(raw); return Array.isArray(parsed) ? parsed : [] } catch { return [] }
+    const file = path.join(snapshotDir, key, 'index.json')
+    let raw
+    try { raw = await readFile(file, 'utf8') } catch (err) {
+      if (err?.code === 'ENOENT') return []
+      throw err
+    }
+    try {
+      const parsed = JSON.parse(raw)
+      if (!Array.isArray(parsed)) throw new Error('snapshot index is not an array')
+      return parsed
+    } catch (err) {
+      // Never silently replace a damaged index with []: that would orphan the
+      // snapshot files and lose their metadata. Keep a copy for recovery.
+      const backup = file + '.corrupt-' + Date.now()
+      await writeFileAtomic(backup, raw).catch(() => {})
+      throw m2Error('E_INTERNAL', 'Snapshot index is damaged (a copy was kept at ' + path.basename(backup) + '): ' + String(err?.message ?? err).slice(0, 160))
+    }
+  }
+  const snapshotLocks = new Map()
+  function withSnapshotLock(key, fn) {
+    const prev = snapshotLocks.get(key) || Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tail = next.then(() => {}, () => {})
+    snapshotLocks.set(key, tail)
+    tail.then(() => { if (snapshotLocks.get(key) === tail) snapshotLocks.delete(key) })
+    return next
   }
   async function createSnapshot(conn, reason, project, label) {
-    const key = projectKey(conn.projectPath)
-    const dir = path.join(snapshotDir, key)
-    await mkdir(dir, { recursive: true })
-    const json = serializeProjectPortable(project)
-    const id = 'snap-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex')
-    const filename = id + '.json'
-    await writeFileAtomic(path.join(dir, filename), json)
-    const rec = {
-      id, at: new Date().toISOString(), reason: String(reason || 'manual'), label: String(label || reason || 'Snapshot').slice(0, 160),
-      projectPath: conn.projectPath ? relativeWorkspacePath(conn.projectPath) : null, projectName: project?.name ?? null,
-      docRevision: conn.docRevision, sha256: sha256Hex(Buffer.from(json, 'utf8')), bytes: Buffer.byteLength(json), file: filename,
-    }
-    const index = await loadSnapshotIndex(key)
-    index.push(rec)
-    const removed = index.length > maxSnapshots ? index.splice(0, index.length - maxSnapshots) : []
-    for (const old of removed) { try { await unlink(path.join(dir, path.basename(String(old.file || '')))) } catch { /* ignore */ } }
-    await writeFileAtomic(path.join(dir, 'index.json'), JSON.stringify(index, null, 2) + '\n')
-    return publicSnapshot(rec)
+    const key = projectKey(conn.projectPath, conn.sessionId)
+    return await withSnapshotLock(key, async () => {
+      const dir = path.join(snapshotDir, key)
+      await mkdir(dir, { recursive: true })
+      const json = serializeProjectPortable(project)
+      const id = 'snap-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex')
+      const filename = id + '.json'
+      // Load the index first so a damaged index fails before writing a new orphan file.
+      const index = await loadSnapshotIndex(key)
+      await writeFileAtomic(path.join(dir, filename), json)
+      const rec = {
+        id, at: new Date().toISOString(), reason: String(reason || 'manual'), label: String(label || reason || 'Snapshot').slice(0, 160),
+        projectPath: conn.projectPath ? relativeWorkspacePath(conn.projectPath) : null, projectName: project?.name ?? null,
+        docRevision: conn.docRevision, sha256: sha256Hex(Buffer.from(json, 'utf8')), bytes: Buffer.byteLength(json), file: filename,
+      }
+      index.push(rec)
+      const removed = index.length > maxSnapshots ? index.splice(0, index.length - maxSnapshots) : []
+      try {
+        await writeFileAtomic(path.join(dir, 'index.json'), JSON.stringify(index, null, 2) + '\n')
+      } catch (err) {
+        await unlink(path.join(dir, filename)).catch(() => {})
+        throw err
+      }
+      // Remove rotated files only after the new index is durable.
+      for (const old of removed) { try { await unlink(path.join(dir, path.basename(String(old.file || '')))) } catch { /* ignore */ } }
+      return publicSnapshot(rec)
+    })
   }
   async function listSnapshots(conn) {
-    const key = projectKey(conn.projectPath)
+    const key = projectKey(conn.projectPath, conn.sessionId)
     const index = await loadSnapshotIndex(key)
     return index.slice().reverse().map(publicSnapshot)
   }
   async function readSnapshot(conn, snapshotId) {
     if (typeof snapshotId !== 'string' || !/^snap-[a-z0-9-]+$/i.test(snapshotId)) throw m2Error('E_VALIDATION', 'Invalid snapshotId')
-    const key = projectKey(conn.projectPath)
+    const key = projectKey(conn.projectPath, conn.sessionId)
     const dir = path.join(snapshotDir, key)
     const index = await loadSnapshotIndex(key)
     const rec = index.find(r => r.id === snapshotId)
@@ -784,6 +917,17 @@ export async function apply(ctx, config = {}) {
       proposalId: p.proposalId, baseRevision: p.baseRevision, label: p.label, status: p.status,
       diffSummary: p.diffSummary, createdAt: p.createdAt, ...(p.staleReason ? { staleReason: p.staleReason } : {}),
       ...(p.source ? { source: p.source } : {}), ...(p.taskId ? { taskId: p.taskId } : {}),
+    }
+  }
+  // Proposal history only needs recent ids; entries hold deep preview copies.
+  function pruneProposals(conn) {
+    const MAX_PROPOSALS = 32
+    if (conn.proposals.size <= MAX_PROPOSALS) return
+    const active = conn.activePreview ? conn.activePreview.proposalId : null
+    for (const id of conn.proposals.keys()) {
+      if (conn.proposals.size <= MAX_PROPOSALS) break
+      if (id === active) continue
+      conn.proposals.delete(id)
     }
   }
   function confirmationView(t) {
@@ -939,6 +1083,7 @@ export async function apply(ctx, config = {}) {
     const proposal = { proposalId, baseRevision: conn.docRevision, label: 'Native assistant draft: ' + delegationWriteSummary(task.goal), ops: [], diffSummary: diff, createdAt: new Date().toISOString(), status: 'preview', actor: 'native-ai', source: 'delegation', taskId: task.taskId, previewHash, previewProject: null }
     conn.activePreview = proposal
     conn.proposals.set(proposalId, proposal)
+    pruneProposals(conn)
     await audit({ sessionId: conn.sessionId, projectPath: conn.projectPath, actor: 'native-ai', action: 'delegation.review', beforeRevision: conn.docRevision, afterRevision: conn.docRevision, ok: true, summary: 'Native assistant draft ready for review: ' + task.taskId + ' — ' + String(diff.summary).slice(0, 200), taskId: task.taskId, proposalId, diffSummary: diff })
     notifyWorkbench(conn)
   }
@@ -1046,6 +1191,13 @@ export async function apply(ctx, config = {}) {
             withConnLock(conn, async () => {
               if (conn.delegation !== task || task.status !== 'staged') return
               if (conn.assistant?.open || conn.assistant?.running) return
+              if (task.draftChangedAt) {
+                // The native assistant already changed the draft (its running
+                // status may have been missed). Turn that work into a review
+                // proposal instead of silently restoring and discarding it.
+                await finalizeDelegationReview(conn, task).catch(() => {})
+                return
+              }
               await finishDelegationWithRestore(conn, task, 'cancelled', { reason: 'assistant_closed_before_send', actor: 'user' }).catch(() => {})
             }).catch(() => {})
           }, 1200)
@@ -1061,6 +1213,12 @@ export async function apply(ctx, config = {}) {
     if (state.open) {
       if (conn.mode === 'dsh' && Date.now() >= (conn.suppressAssistantOpenUntil || 0)) {
         await syncRevision(conn).catch(() => null)
+        // Opening the native assistant hands it the live document. An uncommitted
+        // preview must not silently become the starting document (and then vanish
+        // from tracking): roll it back to the committed baseline first.
+        if (conn.activePreview && conn.activePreview.status === 'preview') {
+          await discardProposal(conn, { proposalId: conn.activePreview.proposalId, actor: 'user' })
+        }
         changeMode(conn, 'native-assistant', { actor: 'user', reason: 'native_assistant_opened' })
       } else notifyWorkbench(conn)
     } else if (conn.mode === 'native-assistant') {
@@ -1077,24 +1235,31 @@ export async function apply(ctx, config = {}) {
     if (label !== undefined && (typeof label !== 'string' || label.length > 160)) throw m2Error('E_VALIDATION', 'label must be a string up to 160 characters')
     if (baseRevision !== conn.docRevision) throw m2Error('E_CONFLICT', 'The document is at docRevision ' + conn.docRevision + ', not baseRevision ' + baseRevision + '. Re-read geolibre_status and propose again.', { currentRevision: conn.docRevision, expectedRevision: baseRevision, reason: 'stale_base' })
     if (!conn.baselineProject) throw m2Error('E_INTERNAL', 'No committed baseline project is available')
+    const resolvedOps = await resolveOpsResources(ops)
+    const result = applyChangeOps(conn.baselineProject, resolvedOps)
+    // Only replace the old preview after the new batch has validated. An invalid
+    // proposal must leave both the preview and the live document untouched.
     if (conn.activePreview) {
       const old = conn.activePreview
       if (old.status === 'preview') { old.status = 'discarded'; old.discardReason = 'replaced_by_new_proposal' }
       conn.proposals.set(old.proposalId, old)
       conn.activePreview = null
     }
-    const resolvedOps = await resolveOpsResources(ops)
-    const result = applyChangeOps(conn.baselineProject, resolvedOps)
     let loaded
     try {
       loaded = await loadProjectIntoWorkbench(conn, result.project)
     } catch (err) {
       let rolledBack = false
       try {
-        const restored = await loadProjectIntoWorkbench(conn, conn.baselineProject)
-        conn.docSnapshotHash = documentFingerprint(restored.project)
-        conn.baselineProject = m2clone(restored.project)
+        const live = await callClient(conn, 'getProjectState', {}, 15000)
+        const restore = m2clone(conn.baselineProject)
+        if (live?.project?.mapView) restore.mapView = m2clone(live.project.mapView)
+        const restored = await loadProjectIntoWorkbench(conn, restore)
+        const actual = m2clone(restored.project)
+        conn.baselineProject = actual
+        conn.docSnapshotHash = documentFingerprint(actual)
         conn.committedHash = conn.docSnapshotHash
+        conn.viewHash = viewFingerprint(actual.mapView)
         rolledBack = true
       } catch { /* report rolledBack:false */ }
       throw m2Error('E_INTERNAL', 'Preview could not be loaded' + (rolledBack ? '; the previous document was restored' : '') + ': ' + String(err?.message ?? err), { rolledBack })
@@ -1108,6 +1273,7 @@ export async function apply(ctx, config = {}) {
     }
     conn.activePreview = proposal
     conn.proposals.set(proposal.proposalId, proposal)
+    pruneProposals(conn)
     conn.docSnapshotHash = previewHash
     await audit({ sessionId: conn.sessionId, projectPath: conn.projectPath, actor, action: 'change.propose', beforeRevision: conn.docRevision, afterRevision: conn.docRevision, ok: true, summary: proposal.label, diffSummary: result.diffSummary, proposalId: proposal.proposalId })
     notifyWorkbench(conn)
@@ -1315,6 +1481,12 @@ export async function apply(ctx, config = {}) {
   }
 
   async function commitSave(conn, ticketId, actor = 'user') {
+    const initialTicket = conn.confirmations.get(ticketId)
+    if (!initialTicket || initialTicket.kind !== 'save') throw m2Error('E_VALIDATION', 'Unknown save confirmation ticket: ' + String(ticketId || ''))
+    return await withTargetLock(initialTicket.payload.target, () => commitSaveLocked(conn, ticketId, actor))
+  }
+
+  async function commitSaveLocked(conn, ticketId, actor = 'user') {
     assertWriterAllows(conn)
     const ticket = conn.confirmations.get(ticketId)
     if (!ticket || ticket.kind !== 'save') throw m2Error('E_VALIDATION', 'Unknown save confirmation ticket: ' + String(ticketId || ''))
@@ -1346,13 +1518,23 @@ export async function apply(ctx, config = {}) {
     }
     const project = state.project
     const savedViewHash = viewFingerprint(project.mapView)
-    const snapConn = { ...conn, projectPath: conn.projectPath || target }
+    const snapConn = { ...conn, projectPath: p.mode === 'saveAs' ? target : (conn.projectPath || target) }
     let snapshot = null
     let snapshotWarning = null
     try { snapshot = await createSnapshot(snapConn, 'pre-save', project, 'Auto snapshot before saving ' + relativeWorkspacePath(target)) }
     catch (err) { snapshotWarning = 'pre-save snapshot failed: ' + String(err?.message ?? err) }
     const json = serializeProjectPortable(project)
     const bytes = Buffer.byteLength(json)
+    // Re-check the on-disk file immediately before replacing it: planning,
+    // snapshotting and serialization all await, so an external writer may have
+    // changed the file since the first hash check.
+    const latestDiskHash = await fileSha256(target)
+    if ((latestDiskHash ?? null) !== (p.expectedSavedHash ?? null)) {
+      ticket.status = 'conflict'; ticket.lastError = 'disk hash changed'; ticket.decidedAt = new Date().toISOString()
+      await audit({ sessionId: conn.sessionId, projectPath: conn.projectPath, actor, action: 'save.conflict', ok: false, code: 'E_CONFLICT', beforeRevision: conn.docRevision, afterRevision: conn.docRevision, summary: 'Save refused just before writing: disk hash changed for ' + relativeWorkspacePath(target), currentSavedHash: latestDiskHash })
+      notifyWorkbench(conn)
+      throw m2Error('E_CONFLICT', 'The project file on disk changed before it could be written (hash mismatch); nothing was overwritten.', { currentRevision: conn.docRevision, currentSavedHash: latestDiskHash, expectedSavedHash: p.expectedSavedHash, reason: 'disk_changed' })
+    }
     await writeFileAtomic(target, json)
     const savedFileHash = sha256Hex(await readFile(target))
     const previousPath = conn.projectPath
@@ -1461,7 +1643,11 @@ export async function apply(ctx, config = {}) {
         const [saved] = await ctx.attachments.saveImages([{ data: preview.screenshotPng, mediaType: 'image/png', name: contentDispositionNamed('geolibre-context-' + preview.contextId + '.png') }])
         shot = saved
         if (shot && shot.attachmentId) content.push({ type: 'image', attachment: shot })
-      } catch (err) { preview.warnings.push('screenshot attachment failed: ' + String(err?.message ?? err).slice(0, 160)) }
+      } catch (err) {
+        preview.warnings.push('screenshot attachment failed: ' + String(err?.message ?? err).slice(0, 160))
+        const note = '地图截图：附件发送失败（仅发送文字上下文）'
+        text = /地图截图：[^\n]+/.test(text) ? text.replace(/地图截图：[^\n]+/, note) : text + '\n' + note
+      }
     }
     const messageId = 'geo-' + randomUUID()
     const message = { id: messageId, role: 'user', content, source: { kind: 'user' } }
@@ -1513,15 +1699,20 @@ export async function apply(ctx, config = {}) {
         const built = await withConnLock(conn, () => buildContextPreview(conn, {}))
         preview = conn.contextPreviews.get(built.previewId)
       }
-      const out = await deliverContextPreview(conn, preview, sessionId)
-      conn.contextPreviews.delete(preview.contextId)
+      // Serialize per connection so concurrent confirmations cannot inject twice.
+      const out = await withConnLock(conn, async () => {
+        if (conn.contextPreviews.get(preview.contextId) !== preview) throw m2Error('E_VALIDATION', 'The context preview was already sent or invalidated. Preview again before sending.')
+        const delivered = await deliverContextPreview(conn, preview, sessionId)
+        conn.contextPreviews.delete(preview.contextId)
+        return delivered
+      })
       sendJson(res, 200, out)
     } catch (err) { routeError(res, err) }
   }
 
   function routeError(res, err) {
     const code = err?.code || 'E_INTERNAL'
-    const status = code === 'E_PERMISSION' ? 403 : (code === 'E_CONFLICT' || code === 'E_NOT_CONNECTED' || code === 'E_EXISTS') ? 409 : code === 'E_VALIDATION' ? 400 : (code === 'E_UNSUPPORTED' || code === 'E_TOO_LARGE') ? 422 : code === 'E_WRITER_LOCKED' ? 423 : code === 'E_NOT_FOUND' ? 404 : code === 'E_CONFIRMATION_REQUIRED' ? 428 : code === 'E_NOT_READY' ? 503 : 500
+    const status = err?.status ?? (code === 'E_PERMISSION' ? 403 : (code === 'E_CONFLICT' || code === 'E_NOT_CONNECTED' || code === 'E_EXISTS') ? 409 : code === 'E_VALIDATION' ? 400 : (code === 'E_UNSUPPORTED' || code === 'E_TOO_LARGE') ? 422 : code === 'E_WRITER_LOCKED' ? 423 : code === 'E_NOT_FOUND' ? 404 : code === 'E_CONFIRMATION_REQUIRED' ? 428 : code === 'E_NOT_READY' ? 503 : 500)
     const details = err?.details && typeof err.details === 'object' ? err.details : null
     sendJson(res, status, { ok: false, code, message: String(err?.message ?? err).slice(0, 1000), ...(details ? { details } : {}), ...(details && details.currentRevision !== undefined ? { currentRevision: details.currentRevision, docRevision: details.currentRevision } : {}) })
   }
@@ -1857,22 +2048,33 @@ export async function apply(ctx, config = {}) {
       }
       const sleep = (ms) => new Promise((resolve, reject) => {
         if (signal && signal.aborted) { reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })); return }
-        const t = setTimeout(resolve, ms)
-        if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })) }, { once: true })
+        const onAbort = () => { clearTimeout(t); reject(Object.assign(new Error('Cancelled'), { code: 'E_CANCELLED' })) }
+        const t = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve() }, ms)
+        if (signal) signal.addEventListener('abort', onAbort, { once: true })
       })
+      let bbox = null
+      let previousView = null
+      let viewChanged = false
+      let restored = false
+      const restorePreviousView = async () => {
+        if (restored || !viewChanged || !previousView) return
+        restored = true
+        const restore = { center: previousView.center, zoom: previousView.zoom, bearing: previousView.bearing ?? 0, pitch: previousView.pitch ?? 0 }
+        // Restore even when the caller's signal has already been aborted.
+        await callClient(r.conn, 'setView', restore, 15000).catch(() => {})
+      }
       try {
-        let bbox = null
-        let previousView = null
+        const wantW = typeof args?.width === 'number' && Number.isFinite(args.width) ? args.width : null
+        const wantH = typeof args?.height === 'number' && Number.isFinite(args.height) ? args.height : null
+        if ((wantW !== null && (wantW < 64 || wantW > 8000)) || (wantH !== null && (wantH < 64 || wantH > 8000))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render width/height must be between 64 and 8000 pixels.' }
         if (target === 'bbox') {
           if (!Array.isArray(args?.bbox) || args.bbox.length !== 4 || args.bbox.some(v => typeof v !== 'number' || !Number.isFinite(v))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render target=bbox needs bbox [west, south, east, north].' }
           previousView = await callClient(r.conn, 'getViewport', {}, 15000, signal)
           bbox = args.bbox
+          viewChanged = true
           await callClient(r.conn, 'setView', { bbox }, 15000, signal)
           await sleep(2500)
         }
-        const wantW = typeof args?.width === 'number' && Number.isFinite(args.width) ? args.width : null
-        const wantH = typeof args?.height === 'number' && Number.isFinite(args.height) ? args.height : null
-        if ((wantW !== null && (wantW < 64 || wantW > 8000)) || (wantH !== null && (wantH < 64 || wantH > 8000))) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render width/height must be between 64 and 8000 pixels.' }
         let readiness = null
         try {
           for (let attempt = 0; attempt < 10; attempt++) {
@@ -1896,17 +2098,17 @@ export async function apply(ctx, config = {}) {
         const [shot] = await ctx.attachments.saveImages([{ data: png, mediaType: 'image/png', name: 'geolibre-map-' + stamp + '.png' }])
         const summary = await callClient(r.conn, 'getSummary', {}).catch(() => undefined)
         const viewport = await callClient(r.conn, 'getViewport', {}).catch(() => undefined)
-        if (target === 'bbox' && previousView) {
-          const restore = { center: previousView.center, zoom: previousView.zoom, bearing: previousView.bearing ?? 0, pitch: previousView.pitch ?? 0 }
-          await callClient(r.conn, 'setView', restore, 15000).catch(() => {})
-          await sleep(2500)
+        if (viewChanged) {
+          await restorePreviousView()
+          await new Promise(resolve => setTimeout(resolve, 2500))
         }
-        const revision = await syncRevision(r.conn).catch(() => null)
+        const revision = await withConnLock(r.conn, () => syncRevision(r.conn)).catch(() => null)
         return { ok: true, connected: true, sessionId: r.sessionId, readiness, summary: 'Captured GeoLibre map (' + target + '): ' + shot.width + 'x' + shot.height + ' PNG.' + (wantLegend ? ' Legend overlay: ' + (exported?.legend?.drawn ? String(exported.legend.entries) + ' layer(s)' : 'not drawn (' + String(exported?.legend?.reason || 'unknown') + ')') + '.' : ''), screenshot: shot, docRevision: revision?.docRevision ?? null, dirty: revision?.dirty ?? null, viewport: viewport ?? null, ...(bbox ? { bbox } : {}), ...(sized ? { requested: { width: wantW, height: wantH, includeLegend: wantLegend }, resampled: wantW !== null || wantH !== null, native: { width: exported.nativeWidth ?? null, height: exported.nativeHeight ?? null }, ...(wantLegend ? { legend: exported.legend ?? null } : {}) } : {}) }
       } catch (err) {
         if (timedOut) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_TIMEOUT', summary: 'geolibre_render timed out after ' + timeoutMs + ' ms and was aborted through the AbortSignal path.', timeoutMs, aborted: true }
         return toolError(r.sessionId, err)
       } finally {
+        await restorePreviousView()
         if (timeoutTimer) clearTimeout(timeoutTimer)
       }
     },
@@ -1939,7 +2141,7 @@ export async function apply(ctx, config = {}) {
           await callClient(r.conn, 'setView', payload)
           await new Promise(resolve => setTimeout(resolve, 2500))
           const vp = await callClient(r.conn, 'getViewport', {})
-          const revision = await syncRevision(r.conn).catch(() => null)
+          const revision = await withConnLock(r.conn, () => syncRevision(r.conn)).catch(() => null)
           return { ok: true, connected: true, sessionId: r.sessionId, summary: 'View updated.', viewport: vp, ...(revision ? { docRevision: revision.docRevision, viewHash: revision.viewHash, dirty: revision.dirty } : {}) }
         }
         if (action === 'highlight') {
@@ -2190,6 +2392,7 @@ export async function apply(ctx, config = {}) {
         }
         if (action === 'open' || action === 'reload') {
           return await withConnLock(conn, async () => {
+            if (!permissions.edit.enabled) throw m2Error('E_PERMISSION', 'Opening or reloading a project is disabled by policy (permissions.edit.enabled=false).', { missing: 'permissions.edit.enabled' })
             if (conn.mode !== 'dsh') throw writerLockError(conn)
             const target = action === 'reload' ? conn.projectPath : resolveWorkspacePath(args?.path)
             if (!target) return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_project ' + action + ' needs path (or a previously opened project).' }
@@ -2202,14 +2405,14 @@ export async function apply(ctx, config = {}) {
             let parsed
             try { parsed = JSON.parse(raw) } catch { throw m2Error('E_VALIDATION', 'Not valid JSON: ' + relativeWorkspacePath(target)) }
             if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.layers)) throw m2Error('E_VALIDATION', 'Not a GeoLibre project (missing layers array)')
-            let projectUrl = target
+            let grant
             if (raw.includes('dshgl://workspace/')) {
-              const rewritten = rewritePlaceholdersForLoad(raw)
-              const temp = path.join(os.tmpdir(), 'gwb-load-' + randomBytes(6).toString('hex') + '.geolibre')
-              await writeFile(temp, rewritten, 'utf8')
-              projectUrl = temp
+              // Serve the rewritten project from memory only. Writing it under
+              // the OS temp directory left map data (and live grant URLs) behind.
+              grant = mintMemoryGrant(rewritePlaceholdersForLoad(raw), path.basename(target))
+            } else {
+              grant = mintGrant(target)
             }
-            const grant = mintGrant(projectUrl)
             await callClient(conn, 'loadProject', { url: grant.url }, 60000)
             conn.projectPath = target
             resetDocState(conn)
@@ -2244,6 +2447,7 @@ export async function apply(ctx, config = {}) {
         }
         if (action === 'new') {
           return await withConnLock(conn, async () => {
+            if (!permissions.edit.enabled) throw m2Error('E_PERMISSION', 'Creating a new project is disabled by policy (permissions.edit.enabled=false).', { missing: 'permissions.edit.enabled' })
             assertWriterAllows(conn)
             const target = resolveWorkspacePath(args?.path)
             await syncRevision(conn).catch(() => null)

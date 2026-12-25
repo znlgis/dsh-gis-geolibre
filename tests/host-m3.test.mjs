@@ -10,6 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { createHost, toolExec, clone, fakePng, FIXTURE_SAMPLE } from './helpers/harness.mjs'
 import { M3_LIMITS, GWB_PROTOCOL_VERSION } from '../m3.js'
 
@@ -82,8 +83,8 @@ async function startReview(host, wb, sessionId) {
   assert.ok(res.json.activePreview, 'review should expose an active preview')
   return { task, state: res.json, proposalId: res.json.activePreview.proposalId }
 }
-function readAuditFile(host) {
-  const file = path.join(host.dataDir, 'audit', 'unbound.jsonl')
+function readAuditFile(host, sessionId) {
+  const file = path.join(host.dataDir, 'audit', `unbound-${createHash('sha256').update('session:' + sessionId).digest('hex').slice(0, 16)}.jsonl`)
   const raw = fs.readFileSync(file, 'utf8').trim()
   const parsed = raw.split('\n').map((line) => JSON.parse(line))
   return { file, parsed }
@@ -553,7 +554,7 @@ test('assistant running turns the draft into a review proposal that applies thro
   assert.equal(applied.proposalId, proposalId)
   assert.equal(applied.afterRevision, 2)
 
-  const { parsed } = readAuditFile(host)
+  const { parsed } = readAuditFile(host, sid)
   assert.deepEqual(parsed.find((e) => e.id === accept.id), accept)
   assert.ok(parsed.some((e) => e.action === 'delegation.review' && e.proposalId === proposalId))
 })
@@ -882,27 +883,28 @@ test('assistant panel open/close toggles native writer mode and invalidates a DS
   assert.equal(state.docRevision, 1)
   assert.equal(state.undoCount, 0)
 
-  // The preview was invalidated when the native assistant took over the writer.
+  // Opening the native assistant rolled the uncommitted preview back to the
+  // committed baseline, so it is no longer an active preview.
   const applyStale = await change(host, { action: 'apply', proposalId: pv.proposalId, baseRevision: 1 }, sid)
   assert.equal(applyStale.ok, false)
   assert.equal(applyStale.code, 'E_CONFLICT')
-  assert.deepEqual(applyStale.details, { currentRevision: 1, requestedBaseRevision: 1, reason: 'stale_preview' })
+  assert.deepEqual(applyStale.details, { currentRevision: 1, reason: 'proposal_not_active' })
   assert.equal(applyStale.currentRevision, 1)
   assert.equal(applyStale.docRevision, 1)
   const discardStale = await change(host, { action: 'discard', proposalId: pv.proposalId }, sid)
   assert.equal(discardStale.ok, true)
-  assert.equal(discardStale.stale, true)
+  assert.equal(discardStale.already, true)
+  assert.equal(discardStale.status, 'discarded')
   assert.equal(discardStale.discarded, true)
-  assert.equal(discardStale.status, 'stale')
   assert.equal(discardStale.docRevision, 1)
   assert.equal(discardStale.dirty, false)
 
   const audit = await host.api('GET', '/geolibre-m1/audit?sessionId=' + sid)
   const entries = audit.json.entries
-  const invalidated = entries.find((e) => e.action === 'preview.invalidate')
-  assert.ok(invalidated, 'mode switch should audit preview.invalidate')
-  assert.equal(invalidated.proposalId, pv.proposalId)
-  assert.equal(invalidated.ok, true)
+  const rolledBack = entries.find((e) => e.action === 'change.discard')
+  assert.ok(rolledBack, 'opening the assistant rolls the preview back and audits change.discard')
+  assert.equal(rolledBack.proposalId, pv.proposalId)
+  assert.equal(rolledBack.ok, true)
   const switches = entries.filter((e) => e.action === 'mode.switch')
   assert.ok(switches.some((e) => e.summary.includes('dsh → native-assistant') && e.mode === 'native-assistant'))
   assert.ok(switches.some((e) => e.summary.includes('native-assistant → dsh') && e.mode === 'dsh'))
@@ -1040,7 +1042,8 @@ test('context-preview enforces layer, field, row and text limits on a large proj
   assert.equal(body.counts.rows, 400)
   assert.equal(body.counts.chars, body.text.length)
   assert.ok(body.text.length <= L.maxTextChars)
-  assert.ok(body.text.endsWith('…（上下文过长，已截断）'))
+  assert.ok(body.text.includes('…（上下文过长，已截断）'))
+  assert.ok(body.text.endsWith('发送前请检查预览。'), 'the untrusted-data notice must survive truncation')
   assert.ok(body.warnings.includes('only the first 20 layers are offered as context candidates'))
   assert.deepEqual(body.pack.warnings, body.warnings)
   assert.ok(!body.text.includes('[layer-24]'))
@@ -1126,7 +1129,7 @@ test('handoff injects exactly one bounded message with a screenshot attachment a
   assert.equal(entry.ok, true)
   assert.equal(entries.filter((e) => e.action === 'tool:geolibre_ai').length, 0)
 
-  const { parsed } = readAuditFile(host)
+  const { parsed } = readAuditFile(host, sid)
   assert.deepEqual(parsed.find((e) => e.id === entry.id), entry)
 })
 
