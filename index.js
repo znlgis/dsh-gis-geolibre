@@ -1521,7 +1521,7 @@ export async function apply(ctx, config = {}) {
 
   function routeError(res, err) {
     const code = err?.code || 'E_INTERNAL'
-    const status = code === 'E_PERMISSION' ? 403 : code === 'E_CONFLICT' ? 409 : code === 'E_VALIDATION' ? 400 : (code === 'E_UNSUPPORTED' || code === 'E_TOO_LARGE') ? 422 : code === 'E_NOT_CONNECTED' ? 409 : code === 'E_WRITER_LOCKED' ? 423 : code === 'E_NOT_FOUND' ? 404 : 500
+    const status = code === 'E_PERMISSION' ? 403 : (code === 'E_CONFLICT' || code === 'E_NOT_CONNECTED' || code === 'E_EXISTS') ? 409 : code === 'E_VALIDATION' ? 400 : (code === 'E_UNSUPPORTED' || code === 'E_TOO_LARGE') ? 422 : code === 'E_WRITER_LOCKED' ? 423 : code === 'E_NOT_FOUND' ? 404 : code === 'E_CONFIRMATION_REQUIRED' ? 428 : code === 'E_NOT_READY' ? 503 : 500
     const details = err?.details && typeof err.details === 'object' ? err.details : null
     sendJson(res, status, { ok: false, code, message: String(err?.message ?? err).slice(0, 1000), ...(details ? { details } : {}), ...(details && details.currentRevision !== undefined ? { currentRevision: details.currentRevision, docRevision: details.currentRevision } : {}) })
   }
@@ -1715,6 +1715,9 @@ export async function apply(ctx, config = {}) {
           diagnostics: { ...diagnostics, runtimePresent, connections: connections.size },
         }
       }
+      if (!permissions.read) {
+        return { ok: false, connected: true, sessionId, code: 'E_PERMISSION', summary: 'Reading the GeoLibre workbench is disabled by policy (permissions.read=false).', details: { missing: 'permissions.read' } }
+      }
       try {
         const layers = await callClient(conn, 'listLayers', {})
         const viewport = await callClient(conn, 'getViewport', {})
@@ -1841,6 +1844,7 @@ export async function apply(ctx, config = {}) {
     async execute(args, exec) {
       const r = requireConn(exec); if (r.error) return r.error
       const target = args?.target ?? 'viewport'
+      if (target !== 'viewport' && target !== 'bbox') return { ok: false, connected: true, sessionId: r.sessionId, code: 'E_VALIDATION', summary: 'geolibre_render target must be viewport or bbox.' }
       const outerSignal = exec?.signal
       let timeoutMs = typeof args?.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? Math.max(1, Math.min(300000, Math.trunc(args.timeoutMs))) : null
       let timeoutTimer = null, timeoutAc = null, timedOut = false

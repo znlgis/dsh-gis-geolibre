@@ -45,7 +45,10 @@ const SECRET_VALUE_RES = [
 ]
 
 export function isSecretLikeField(name) {
-  return typeof name === 'string' && SECRET_FIELD_RE.test(name)
+  if (typeof name !== 'string') return false
+  // cAMELCase / PascalCase names carry the same meaning as snake_case ones.
+  const normalized = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+  return SECRET_FIELD_RE.test(name) || SECRET_FIELD_RE.test(normalized)
 }
 
 export function isLikelySecretValue(value) {
@@ -64,6 +67,20 @@ function truncateString(text, max) {
   return s.slice(0, Math.max(0, max - 1)) + '…'
 }
 
+// Nested objects/arrays may embed credentials either under secret-like keys or
+// as free-text values. Detect both before their JSON is copied into a pack.
+function containsSecretLike(value, seen = new Set()) {
+  if (typeof value === 'string') return isLikelySecretValue(value)
+  if (!value || typeof value !== 'object') return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) return value.some(item => containsSecretLike(item, seen))
+  for (const [key, nested] of Object.entries(value)) {
+    if (isSecretLikeField(key) || containsSecretLike(nested, seen)) return true
+  }
+  return false
+}
+
 function safeValue(value) {
   if (value === undefined) return null
   if (value === null) return null
@@ -74,9 +91,12 @@ function safeValue(value) {
     if (isLikelySecretValue(cleaned)) return '[redacted: secret-like value]'
     return truncateString(cleaned, M3_LIMITS.context.maxValueChars)
   }
+  if (containsSecretLike(value)) return '[redacted: secret-like value]'
   let json = ''
   try { json = JSON.stringify(value) } catch { json = String(value) }
-  return truncateString(json ?? '', M3_LIMITS.context.maxValueChars)
+  json = String(json ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+  if (isLikelySecretValue(json)) return '[redacted: secret-like value]'
+  return truncateString(json, M3_LIMITS.context.maxValueChars)
 }
 
 export function normalizeAssistantState(state) {
@@ -188,7 +208,9 @@ export function buildContextPack({ project, options = {}, selection = null, view
     const layer = layers.find(l => String(l?.id) === id)
     const cat = catalogById.get(id)
     const fields = resolvedFields[id] || []
-    const features = Array.isArray(layer?.geojson?.features) ? layer.geojson.features : []
+    const features = Array.isArray(layer?.geojson?.features)
+      ? layer.geojson.features
+      : (Array.isArray(layer?.features) ? layer.features : [])
     const rows = []
     if (attributeLimit > 0 && fields.length > 0 && features.length > 0) {
       let chosen = []
@@ -306,6 +328,8 @@ function styleDiff(before = {}, after = {}) {
  * as a draft; the Host keeps the pre-delegation baseline).
  */
 export function diffProjects(beforeProject, afterProject) {
+  if (!beforeProject || typeof beforeProject !== 'object') beforeProject = {}
+  if (!afterProject || typeof afterProject !== 'object') afterProject = {}
   if (documentFingerprint(beforeProject) === documentFingerprint(afterProject)) {
     return { summary: '', rows: [], opCount: 0, warnings: [], changed: false }
   }

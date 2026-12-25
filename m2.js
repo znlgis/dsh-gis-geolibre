@@ -479,7 +479,9 @@ export function applyChangeOps(project, ops) {
           if (!isPlain(op.layer)) throw opErr(i, name, 'layer must be an object')
           spec = clone(op.layer)
         } else {
-          spec = { type: 'geojson', geojson: op.geojson, style: op.style, visible: op.visible, name: op.name, id: op.id }
+          // Clone the nested values up front so the returned project never aliases
+          // caller-owned ops (same isolation as the op.layer form).
+          spec = clone({ type: 'geojson', geojson: op.geojson, style: op.style, visible: op.visible, name: op.name, id: op.id })
           for (const k of Object.keys(spec)) if (spec[k] === undefined) delete spec[k]
         }
         if (spec.type === undefined) spec.type = 'geojson'

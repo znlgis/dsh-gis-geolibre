@@ -1,5 +1,7 @@
 # @dsh-gis/dsh-gis-geolibre
 
+[![CI](https://github.com/znlgis/dsh-gis-geolibre/actions/workflows/ci.yml/badge.svg)](https://github.com/znlgis/dsh-gis-geolibre/actions/workflows/ci.yml)
+
 GeoLibre map workbench for [DeepSeek Harness](https://github.com/deepseek-ai) (DSH): a right-sidebar panel that embeds a locally hosted [GeoLibre](https://github.com/opengeos/GeoLibre) desktop build, plus DSH tools that read and drive the same live map.
 
 > Status: **developer preview (M3, "two-way AI")**. M1 (view/import/query/render/save/handoff) and M2 (declarative edits, preview → user-confirmed apply, CAS conflicts, undo/snapshots, explicit save/saveAs, export, confirmation tickets, read-only policy, persistent audit) remain. M3 adds writer modes and the native-assistant writer lock, editable bounded context handoff (ContextPack v2), the packaged `geolibre-workbench` skill, and the `geolibre_ai` delegation pilot (draft → review → apply/discard/undo). The M3 native-assistant state bridge requires the small GeoLibre patch `docs/patches/geolibre-0002-assistant-embed-bridge.patch` and a rebuilt dist; without it `assistant.supported` stays false and M2 tools still work.
@@ -136,8 +138,8 @@ Then `geolibre_render({ width: 900, includeLegend: true })`, `geolibre_change({ 
 - Audit and snapshots persist as JSONL/JSON under `dataDir`; audit is bounded per read (last 200 per project), snapshots per `history.maxSnapshots`. They are plugin-owned, not DSH session events. Early unbound audit entries stay in `unbound.jsonl` after opening a project.
 - Preview/discard/undo/snapshot restore reload the whole project via GeoLibre `loadProject`; native selection and GeoLibre's own undo stack are reset. Undo stack is per tab connection (not across reloads); cross-reload rollback uses persisted snapshots.
 - **M3 limits**: native-assistant writer lock and delegation state come from a small GeoLibre bridge patch (`docs/patches/geolibre-0002-assistant-embed-bridge.patch`, rebuilt dist required); without it `assistant.supported:false` and M2 tools still work. The DSH Host does not implement GeoLibre's same-origin `/ai` managed proxy (`ai.enabled:false`; `assistant:use` is an app privilege, not a deployment capability) and never injects DSH credentials; the native assistant therefore needs a provider configured by the user in GeoLibre's own assistant card. In this environment no provider was available, so a real model run ended with HTTP 405 and `running` never became true; the review/accept/reject/undo loop was verified through the manual `geolibre_ai complete` fallback and `native-ai.edit` was verified with an in-map edit while the assistant was open. See `docs/spikes/m3-progress.md` for limits, evidence and the `update` details
-- **Not implemented**: full MapLibre expression type checker; UI modal focus trap and full screen-reader pass; full SQL dialect (no subqueries/UNION/window functions); automated grant-expiry/out-of-root/cross-session regression for M3 (M1 paths unchanged); real native-LLM automatic completion; stable loopback port/provider setting persistence across Host reloads.
-- Known untested edges are listed in `docs/spikes/m2-progress.md` (e.g. `permissions.read=false`, ticket expiry clicks, snapshot rotation, keyboard walk of new M2 controls).
+- **Not implemented**: full MapLibre expression type checker; UI modal focus trap and full screen-reader pass; full SQL dialect (no subqueries/UNION/window functions); real native-LLM automatic completion; stable loopback port/provider setting persistence across Host reloads.
+- **Not covered by automated tests** (tracked in `docs/spikes/m2-progress.md` / `docs/spikes/m3-progress.md`): real GeoLibre/MapLibre rendering and native-assistant model runs in DSH Desktop, mouse/keyboard walks of the UI, clipboard flows, real-time delegation budget expiry (the 30-second minimum timer is not waited out), and the browser retry after a mismatched saved-file hash. The tests below exercise the real Host plugin over real loopback HTTP/SSE, but use a scripted GeoLibre workbench tab and pure-module fixtures.
 - Not affiliated with GeoLibre or DeepSeek Harness; GeoLibre is MIT-licensed and installed separately.
 
 ## Development
@@ -150,10 +152,31 @@ Repo: `https://github.com/znlgis/dsh-gis-geolibre`. The repository root **is** t
 - `m3.js` – pure M3 helpers: ContextPack v2 builder/formatter (bounded fields/rows, secret redaction, untrusted-data notice), `diffProjects`, delegation prompt builder and option validators.
 - `skills/geolibre-workbench/SKILL.md` – packaged DSH skill registered at runtime by the Host (GWB v1.1).
 - `sql.js` – read-only SQL subset.
-- `tests/m2.test.mjs`, `tests/m3.test.mjs` – Node test suite (`npm test`, 16 tests).
+- `tests/` – Node test suite, 198 tests (`npm test`), no npm dependencies:
+  - `m2.test.mjs` / `m2.edge.test.mjs` – declarative change model: style/filter/legend validation, atomic batches, `layer.add` isolation, fingerprints and diff summaries.
+  - `m3.test.mjs` / `m3.edge.test.mjs` – ContextPack v2 bounds, field whitelist, camelCase/nested secret redaction, `diffProjects`, delegation validators and prompt.
+  - `sql.test.mjs` – read-only SQL subset: tokenizer, expressions, aggregates, joins, ordering, paging and write/alias rejection.
+  - `package.test.mjs` – package metadata, exports/files, cordis patch, locale/fixtures, packaged skill and a VM smoke test of client registration.
+  - `host-m1.test.mjs` – Host routes/grants/static runtime, probe/render/view/query/export/open/new/import, timeouts and read-only policy.
+  - `host-m2.test.mjs` – Host control plane: propose → confirm/apply/discard/undo, CAS conflicts, saves (disk hash, atomic write), snapshots/rotation, audit and HTTP status mapping.
+  - `host-m3.test.mjs` – writer modes and native-assistant delegation (staged → running → review → accept/reject/cancel/complete), writer locks, context preview/handoff injection and TTL, audit.
+  - `helpers/harness.mjs` – loads the real Host plugin with a fake DSH context, serves its routes on a random loopback port and connects a scripted workbench tab over SSE + POST ack; each test gets isolated temp workspace/data dirs.
 - `docs/protocol/geolibre-workbench-v1.md` – implemented GWB v1.1 semantics; `docs/spikes/m3-progress.md` – M3 acceptance evidence and limits; `docs/spikes/m2-progress.md`, `docs/spikes/m1-progress.md` – earlier notes.
 - `docs/adr/0005-native-assistant-writer-lock.md` – M3 decisions; `docs/patches/geolibre-0002-assistant-embed-bridge.patch` – the minimal GeoLibre assistant bridge patch (alongside the M0 embed-origin patch).
 - `docs/evidence/m3-acceptance-audit.json` – excerpt of the M3 audit trail (mode.switch, delegation.*, native-ai.edit, change.apply, history.undo, handoff); `docs/evidence/` also has the M2 map/data/project exports.
 - `fixtures/population-density.geolibre` – saved population-density choropleth demo fixture.
+
+### Tests and CI
+
+Requires Node.js 22 or newer for the built-in coverage and lcov reporter options; CI runs Node 22, 24 and 26 on Ubuntu and Windows (`.github/workflows/ci.yml`). No install or build step is needed.
+
+```sh
+npm test                 # all test files under tests/
+npm run test:coverage    # coverage report (lines >= 90, branches >= 80, functions >= 75) + lcov.info
+npm run check:syntax     # node --check for the runtime modules
+npm pack --dry-run       # verify the published file list
+```
+
+CI triggers on pushes to `main`, pull requests, and manual `workflow_dispatch`, with read-only `contents` permission, per-ref concurrency (PR runs cancel superseded runs) and a 15-minute timeout per job. The `test` matrix runs the syntax check, the full suite, and `npm pack --dry-run`; the separate `coverage` job enforces the thresholds and uploads `lcov.info` as a short-lived artifact. GitHub Actions is the remote quality gate; no GeoLibre build or DSH Desktop install is required because the workbench side is simulated at the documented GWB wire protocol.
 
 License: MIT (see `LICENSE`).

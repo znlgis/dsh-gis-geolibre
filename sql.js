@@ -389,7 +389,21 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
   })
   const columns = items.map(x => x.alias)
   const aliases = new Set(columns.map(c => String(c).toLowerCase()))
-  validateRefs([...items.map(i => i.expr), where, having, ...groupBy, ...orderBy.map(o => o.e)].filter(Boolean), schemaCols, qualified, aliases)
+  // Output aliases are only addressable in ORDER BY (documented subset);
+  // SELECT/WHERE/GROUP BY/HAVING must reference real source columns.
+  validateRefs([...items.map(i => i.expr), where, having, ...groupBy].filter(Boolean), schemaCols, qualified, new Set())
+  validateRefs(orderBy.map(o => o.e).filter(Boolean), schemaCols, qualified, aliases)
+  // JOIN ... ON may reference qualified or bare columns of any table joined so far.
+  for (let ji = 0; ji < joins.length; ji++) {
+    const jSchema = new Set(), jQualified = new Set()
+    for (let ri = 0; ri <= ji + 1; ri++) {
+      for (const c of resolved[ri].cols) {
+        jSchema.add(String(c).toLowerCase())
+        jQualified.add((resolved[ri].alias + '.' + c).toLowerCase())
+      }
+    }
+    validateRefs([joins[ji].on], jSchema, jQualified, new Set())
+  }
 
   const aggregate = items.some(i => hasAgg(i.expr)) || groupBy.length > 0 || hasAgg(having) || orderBy.some(o => hasAgg(o.e))
 
@@ -417,7 +431,13 @@ export function runReadOnlySql(tables, sql, limitArg, offsetArg) {
       if (having && !sqlTruthy(evalExpr(having, g.first, g.rows))) continue
       outs.push({ out: projectRow(g.first, g.rows), rows: g.rows, first: g.first })
     }
-    for (const o of outs) o.order = orderBy.map(od => (od.e.k === 'col' && !od.e.table && aliases.has(String(od.e.name).toLowerCase()) && !Object.prototype.hasOwnProperty.call(o.out, od.e.name) ? o.out[columns.find(c => c.toLowerCase() === String(od.e.name).toLowerCase())] : evalExpr(od.e, o.first, o.rows)))
+    for (const o of outs) o.order = orderBy.map(od => {
+      if (od.e.k === 'col' && !od.e.table && aliases.has(String(od.e.name).toLowerCase())) {
+        const key = columns.find(c => c.toLowerCase() === String(od.e.name).toLowerCase())
+        if (key !== undefined && Object.prototype.hasOwnProperty.call(o.out, key)) return o.out[key]
+      }
+      return evalExpr(od.e, o.first, o.rows)
+    })
     outs.sort((a, b) => compareOrder(a.order, b.order, orderBy))
     const deduped = distinct ? dedupe(outs) : outs
     resultRows = deduped.map(o => o.out)
