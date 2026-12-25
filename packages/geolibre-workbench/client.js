@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
 
     let LANG = 'zh'
     const LANG_LISTENERS = new Set()
+    let THEME = 'light'
+    const THEME_LISTENERS = new Set()
     function t2(zh, en) { return LANG === 'en' ? en : zh }
 
     function newId() {
@@ -50,12 +52,14 @@ window.__ModuleLoader__.load({
       const [, bumpLang] = React.useReducer(function (n) { return n + 1 }, 0)
       React.useEffect(function () {
         function onLang() { bumpLang(); setState(function (prev) { return prev.locale === LANG ? prev : Object.assign({}, prev, { locale: LANG }) }) }
+        function onTheme() { bumpLang(); setState(function (prev) { return prev.scheme === THEME ? prev : Object.assign({}, prev, { scheme: THEME }) }) }
         LANG_LISTENERS.add(onLang)
-        return function () { LANG_LISTENERS.delete(onLang) }
+        THEME_LISTENERS.add(onTheme)
+        return function () { LANG_LISTENERS.delete(onLang); THEME_LISTENERS.delete(onTheme) }
       }, [])
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const sessionId = props.sessionId || (tabInfo && tabInfo.tab && (tabInfo.tab.sessionId || (tabInfo.tab.record && tabInfo.tab.record.sessionId)))
-      const [state, setState] = React.useState({ locale: LANG, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
+      const [state, setState] = React.useState({ locale: LANG, scheme: THEME, phase: 'boot', detail: '', origin: '', error: '', layers: null, projectLoaded: false, projectName: '', rev: 0, handoffPhase: 'idle', handoffText: '', handoffError: '', handoffPack: null, saveState: 'idle', saveMessage: '', auditOpen: false, auditEntries: [], auditError: '' })
       const iframeRef = React.useRef(null)
       const actions = React.useRef({})
       const [frameKey, setFrameKey] = React.useState(0)
@@ -192,7 +196,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (method === 'getSummary') {
-            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection } })
+            postAck({ clientId, requestId, ok: true, result: { projectName: projectState && projectState.name ? String(projectState.name) : null, layerCount: projectState && Array.isArray(projectState.layers) ? projectState.layers.length : null, stateSeq: projectStateSeq, embedReady, selection: lastSelection, scheme: THEME, locale: LANG, iframeSrc: iframeRef.current ? iframeRef.current.src : null } })
             return
           }
           if (!EMBED_METHODS.has(method)) {
@@ -362,7 +366,7 @@ window.__ModuleLoader__.load({
           if (es) { try { es.close() } catch (e) { /* ignore */ } }
           clientId = ''
         }
-      }, [sessionId, state.locale])
+      }, [sessionId, state.locale, state.scheme])
 
       const rootStyle = {
         display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0,
@@ -429,7 +433,7 @@ window.__ModuleLoader__.load({
               key: frameKey,
               ref: iframeRef,
               title: 'GeoLibre 地图工作台',
-              src: state.origin + '/?loading=true&embed=1&locale=' + encodeURIComponent(state.locale || 'zh'),
+              src: state.origin + '/?loading=true&embed=1&locale=' + encodeURIComponent(state.locale || 'zh') + '&theme=' + (state.scheme === 'dark' ? 'dark' : 'light'),
               'data-geolibre-frame': 'm0',
               style: { flex: '1 1 auto', width: '100%', minHeight: 260, border: '0', display: 'block', background: '#fff' },
               allow: 'fullscreen; geolocation',
@@ -496,7 +500,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
+      inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale', 'theme'],
       apply(ctx) {
         try {
           const initial = ctx.locale.getLocale()
@@ -510,6 +514,16 @@ window.__ModuleLoader__.load({
             })
           }, 'geolibre-workbench: locale follow')
         } catch (e) { /* locale service unavailable: stay zh */ }
+        try {
+          function readScheme() { const t = ctx.theme.getTheme(); return t && t.active && t.active.colorScheme === 'dark' ? 'dark' : 'light' }
+          THEME = readScheme()
+          ctx.effect(function () {
+            return ctx.on('theme/change', function () {
+              THEME = readScheme()
+              for (const fn of [...THEME_LISTENERS]) { try { fn() } catch (e) { /* ignore */ } }
+            })
+          }, 'geolibre-workbench: theme follow')
+        } catch (e) { /* theme service unavailable: stay light */ }
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: PLUGIN_ID,

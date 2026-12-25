@@ -133,3 +133,10 @@
   - 此前已验证 Escape 关闭 Activity 面板（外壳焦点时生效；焦点在 iframe 内不会冒泡）。
   - §手头操作§（08:59）之后主题按钮状态：F5 后已回到浅色显示。
 - **仍未做**：真实 §AbortSignal§ 取消实测、完整 SQL 方言（GROUP BY/JOIN/表达式投影）、保存冲突弹窗。
+
+## 第十三轮（把 DSH colorScheme 传给 GeoLibre ?theme=；未解决，仍在排查）
+
+- 用户反馈“DSH 切深色/浅色时，geolibre 一直是深色”。GeoLibre 自己的主题入口：`apps/geolibre-desktop/src/hooks/useThemeMode.ts` 的 `getInitialThemeMode()` 会在初始化时读 `?theme=dark|light`（否则 prefers-color-scheme），main.tsx 与 useThemeMode 都调用它；dist 产物里也确认有这段代码（`get("theme")`）。embed API 没有主题命令。
+- 已实现：Client 注入 `theme` 服务，`ctx.theme.getTheme().active.colorScheme` → `THEME`（dark/light），`ctx.on('theme/change', …)` 订阅 → 更新 state.scheme → iframe 重载（与 locale 同一机制）；iframe URL 追加 `&theme=dark|light`。同时给 geolibre_status 加了诊断字段 `clientTheme` / `clientLocale` / `iframeSrc`。
+- 实测：DSH 主题按钮显示“切换到深色模式”（即 DSH 认为是 light）、`geolibre_status.clientTheme === "light"`、`iframeSrc` 为 `…/?loading=true&embed=1&locale=zh&theme=light`，但 GeoLibre 界面仍是深色（顶栏、侧栏、面板）。关闭再打开 tab 强制重载 iframe 后仍然深色。DSH 自身界面在这台机器上切深色时像素也未变暗（上一轮记录），与用户描述不一致——theme 服务/按钮的状态和实际渲染可能不同步，也可能是别的原因。
+- 排查过：GeoLibre 源码与 dist 的 `?theme=` 读取存在；setThemeMode 只有 user toggle 与 map recipe 调用；sample 项目 preferences 无 theme；desktop settings 的 theme.scheme 是指强调色不是明暗；没有 embed 专属 theme 覆盖；未见启动时改写 query 的代码。**尚未定位原因，问题未解决。**
