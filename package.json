@@ -3,6 +3,9 @@
   "version": "0.0.3",
   "description": "GeoLibre map workbench for DeepSeek Harness: an embedded GeoLibre GIS panel in the right sidebar plus workbench tools for viewing, rendering, querying, importing, and handing map context to DSH.",
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
   "license": "MIT",
   "author": "znlgis",
   "keywords": [
@@ -38,6 +41,7 @@
     "index.js",
     "client.js",
     "sql.js",
+    "m2.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

@@ -1,0 +1,228 @@
+{
+  "type": "FeatureCollection",
+  "name": "Population density",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "northwest",
+      "properties": {
+        "name": "Northwest",
+        "population": 120000,
+        "area_km2": 4000,
+        "density": 30
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -84.8,
+              36.4
+            ],
+            [
+              -82.8,
+              36.4
+            ],
+            [
+              -82.8,
+              37.6
+            ],
+            [
+              -84.8,
+              37.6
+            ],
+            [
+              -84.8,
+              36.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "northeast",
+      "properties": {
+        "name": "Northeast",
+        "population": 480000,
+        "area_km2": 3200,
+        "density": 150
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -82.6,
+              36.4
+            ],
+            [
+              -80.4,
+              36.4
+            ],
+            [
+              -80.4,
+              37.6
+            ],
+            [
+              -82.6,
+              37.6
+            ],
+            [
+              -82.6,
+              36.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "central",
+      "properties": {
+        "name": "Central",
+        "population": 860000,
+        "area_km2": 3000,
+        "density": 286.7
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -84.2,
+              35.1
+            ],
+            [
+              -82.2,
+              35.1
+            ],
+            [
+              -82.2,
+              36.2
+            ],
+            [
+              -84.2,
+              36.2
+            ],
+            [
+              -84.2,
+              35.1
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "east-valley",
+      "properties": {
+        "name": "East Valley",
+        "population": 990000,
+        "area_km2": 2700,
+        "density": 366.7
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -82,
+              35.1
+            ],
+            [
+              -80.1,
+              35.1
+            ],
+            [
+              -80.1,
+              36.2
+            ],
+            [
+              -82,
+              36.2
+            ],
+            [
+              -82,
+              35.1
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "southwest",
+      "properties": {
+        "name": "Southwest",
+        "population": 210000,
+        "area_km2": 3300,
+        "density": 63.6
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -84.9,
+              33.9
+            ],
+            [
+              -83,
+              33.9
+            ],
+            [
+              -83,
+              34.9
+            ],
+            [
+              -84.9,
+              34.9
+            ],
+            [
+              -84.9,
+              33.9
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "southeast",
+      "properties": {
+        "name": "Southeast",
+        "population": 650000,
+        "area_km2": 4100,
+        "density": 158.5
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -82.8,
+              33.9
+            ],
+            [
+              -80.5,
+              33.9
+            ],
+            [
+              -80.5,
+              34.9
+            ],
+            [
+              -82.8,
+              34.9
+            ],
+            [
+              -82.8,
+              33.9
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

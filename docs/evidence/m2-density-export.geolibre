@@ -1,0 +1,560 @@
+{
+  "version": "0.2.0",
+  "name": "M2 Population Density",
+  "mapView": {
+    "center": [
+      -82.50000000000011,
+      35.74999999999965
+    ],
+    "zoom": 5.6,
+    "bearing": 0,
+    "pitch": 0,
+    "bbox": [
+      -88.43390755747902,
+      28.640596050070364,
+      -76.56609244252121,
+      42.6893939175444
+    ]
+  },
+  "basemapStyleUrl": "https://tiles.openfreemap.org/styles/liberty",
+  "basemapVisible": true,
+  "basemapOpacity": 1,
+  "layers": [
+    {
+      "id": "regions",
+      "name": "Population density",
+      "type": "geojson",
+      "visible": true,
+      "opacity": 1,
+      "style": {
+        "minZoom": 0,
+        "maxZoom": 24,
+        "fillColor": "#3b82f6",
+        "strokeColor": "#ffffff",
+        "strokeWidth": 2.2,
+        "strokeWidthUnit": "pixels",
+        "strokeOpacity": 1,
+        "strokeDash": [],
+        "strokeBlur": 0,
+        "fillOpacity": 0.86,
+        "circleRadius": 6,
+        "textColor": "#111827",
+        "textHaloColor": "#ffffff",
+        "textHaloWidth": 2,
+        "textSize": 16,
+        "labels": {
+          "transform": "none",
+          "sizeExpression": "",
+          "visibilityExpression": "",
+          "numberFormatEnabled": false
+        },
+        "extrusionEnabled": false,
+        "extrusionColor": "#3b82f6",
+        "extrusionOpacity": 0.8,
+        "extrusionHeightProperty": "height",
+        "extrusionHeightScale": 1,
+        "extrusionBase": 0,
+        "extrusionBaseProperty": "",
+        "extrusionBaseScale": 1,
+        "extrusionFloorHeight": 0,
+        "extrusionAdvancedStyleEnabled": false,
+        "extrusionColorExpression": "",
+        "extrusionHeightExpression": "",
+        "extrusionBaseExpression": "",
+        "elevation3dEnabled": false,
+        "elevation3dVerticalScale": 1,
+        "elevation3dOffset": 0,
+        "vectorStyleMode": "graduated",
+        "vectorStyleProperty": "density",
+        "vectorStyleClassCount": 3,
+        "vectorStyleColorRamp": "blues",
+        "vectorStyleClassificationScheme": "manual",
+        "vectorStyleStops": [
+          {
+            "value": 0,
+            "color": "#dbeafe",
+            "label": "Low (0–99)"
+          },
+          {
+            "value": 100,
+            "color": "#60a5fa",
+            "label": "Medium (100–249)"
+          },
+          {
+            "value": 250,
+            "color": "#1d4ed8",
+            "label": "High (≥ 250)"
+          }
+        ],
+        "vectorStyleExpression": "",
+        "vectorRules": [],
+        "proportionalSizeEnabled": false,
+        "proportionalSizeProperty": "",
+        "proportionalSizeMinValue": 0,
+        "proportionalSizeMaxValue": 100,
+        "proportionalSizeMinRadius": 4,
+        "proportionalSizeMaxRadius": 24,
+        "fillPattern": "none",
+        "fillPatternColor": "#1e40af",
+        "fillPatternSvg": "",
+        "markerEnabled": false,
+        "markerShape": "circle",
+        "markerColor": "#3b82f6",
+        "markerSize": 18,
+        "markerSvg": "",
+        "simpleStyleEnabled": false,
+        "diagramType": "none",
+        "diagramFields": [],
+        "diagramSizeMode": "fixed",
+        "diagramSize": 30,
+        "diagramSizeProperty": "",
+        "diagramMinZoom": 0,
+        "diagramDeclutter": false,
+        "pointRenderer": "single",
+        "heatmapRadius": 30,
+        "heatmapIntensity": 1,
+        "heatmapColorRamp": "turbo",
+        "heatmapWeightProperty": "",
+        "clusterRadius": 50,
+        "clusterMaxZoom": 14,
+        "invertedFillEnabled": false,
+        "lineDecoration": "none",
+        "lineDecorationColor": "",
+        "lineDecorationSize": 12,
+        "lineDecorationSpacing": 80,
+        "geometryGenerator": "none",
+        "geometryGeneratorBufferDistance": 1000,
+        "geometryGeneratorBufferProperty": "",
+        "geometryGeneratorFillColor": "#f59e0b",
+        "geometryGeneratorStrokeColor": "#b45309",
+        "geometryGeneratorStrokeWidth": 2,
+        "geometryGeneratorOpacity": 0.4,
+        "geometryGeneratorCircleRadius": 5,
+        "geometryGeneratorSizeProperty": "",
+        "geometryGeneratorSizeMinValue": 0,
+        "geometryGeneratorSizeMaxValue": 100,
+        "geometryGeneratorSizeMinRadius": 4,
+        "geometryGeneratorSizeMaxRadius": 24,
+        "rasterBrightnessMin": 0,
+        "rasterBrightnessMax": 1,
+        "rasterSaturation": 0,
+        "rasterContrast": 0,
+        "rasterHueRotate": 0,
+        "blendMode": "normal"
+      },
+      "metadata": {
+        "source": "Synthetic M2 acceptance fixture"
+      },
+      "source": {
+        "type": "geojson"
+      },
+      "geojson": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "id": "northwest",
+            "properties": {
+              "name": "Northwest",
+              "population": 120000,
+              "area_km2": 4000,
+              "density": 30
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -84.8,
+                    36.4
+                  ],
+                  [
+                    -82.8,
+                    36.4
+                  ],
+                  [
+                    -82.8,
+                    37.6
+                  ],
+                  [
+                    -84.8,
+                    37.6
+                  ],
+                  [
+                    -84.8,
+                    36.4
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": "northeast",
+            "properties": {
+              "name": "Northeast",
+              "population": 480000,
+              "area_km2": 3200,
+              "density": 150
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -82.6,
+                    36.4
+                  ],
+                  [
+                    -80.4,
+                    36.4
+                  ],
+                  [
+                    -80.4,
+                    37.6
+                  ],
+                  [
+                    -82.6,
+                    37.6
+                  ],
+                  [
+                    -82.6,
+                    36.4
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": "central",
+            "properties": {
+              "name": "Central",
+              "population": 860000,
+              "area_km2": 3000,
+              "density": 286.7
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -84.2,
+                    35.1
+                  ],
+                  [
+                    -82.2,
+                    35.1
+                  ],
+                  [
+                    -82.2,
+                    36.2
+                  ],
+                  [
+                    -84.2,
+                    36.2
+                  ],
+                  [
+                    -84.2,
+                    35.1
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": "east-valley",
+            "properties": {
+              "name": "East Valley",
+              "population": 990000,
+              "area_km2": 2700,
+              "density": 366.7
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -82,
+                    35.1
+                  ],
+                  [
+                    -80.1,
+                    35.1
+                  ],
+                  [
+                    -80.1,
+                    36.2
+                  ],
+                  [
+                    -82,
+                    36.2
+                  ],
+                  [
+                    -82,
+                    35.1
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": "southwest",
+            "properties": {
+              "name": "Southwest",
+              "population": 210000,
+              "area_km2": 3300,
+              "density": 63.6
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -84.9,
+                    33.9
+                  ],
+                  [
+                    -83,
+                    33.9
+                  ],
+                  [
+                    -83,
+                    34.9
+                  ],
+                  [
+                    -84.9,
+                    34.9
+                  ],
+                  [
+                    -84.9,
+                    33.9
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": "southeast",
+            "properties": {
+              "name": "Southeast",
+              "population": 650000,
+              "area_km2": 4100,
+              "density": 158.5
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -82.8,
+                    33.9
+                  ],
+                  [
+                    -80.5,
+                    33.9
+                  ],
+                  [
+                    -80.5,
+                    34.9
+                  ],
+                  [
+                    -82.8,
+                    34.9
+                  ],
+                  [
+                    -82.8,
+                    33.9
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "selectedLayerId": "regions",
+  "styles": {
+    "regions": {
+      "minZoom": 0,
+      "maxZoom": 24,
+      "fillColor": "#3b82f6",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 2.2,
+      "strokeWidthUnit": "pixels",
+      "strokeOpacity": 1,
+      "strokeDash": [],
+      "strokeBlur": 0,
+      "fillOpacity": 0.86,
+      "circleRadius": 6,
+      "textColor": "#111827",
+      "textHaloColor": "#ffffff",
+      "textHaloWidth": 2,
+      "textSize": 16,
+      "labels": {
+        "transform": "none",
+        "sizeExpression": "",
+        "visibilityExpression": "",
+        "numberFormatEnabled": false
+      },
+      "extrusionEnabled": false,
+      "extrusionColor": "#3b82f6",
+      "extrusionOpacity": 0.8,
+      "extrusionHeightProperty": "height",
+      "extrusionHeightScale": 1,
+      "extrusionBase": 0,
+      "extrusionBaseProperty": "",
+      "extrusionBaseScale": 1,
+      "extrusionFloorHeight": 0,
+      "extrusionAdvancedStyleEnabled": false,
+      "extrusionColorExpression": "",
+      "extrusionHeightExpression": "",
+      "extrusionBaseExpression": "",
+      "elevation3dEnabled": false,
+      "elevation3dVerticalScale": 1,
+      "elevation3dOffset": 0,
+      "vectorStyleMode": "graduated",
+      "vectorStyleProperty": "density",
+      "vectorStyleClassCount": 3,
+      "vectorStyleColorRamp": "blues",
+      "vectorStyleClassificationScheme": "manual",
+      "vectorStyleStops": [
+        {
+          "value": 0,
+          "color": "#dbeafe",
+          "label": "Low (0–99)"
+        },
+        {
+          "value": 100,
+          "color": "#60a5fa",
+          "label": "Medium (100–249)"
+        },
+        {
+          "value": 250,
+          "color": "#1d4ed8",
+          "label": "High (≥ 250)"
+        }
+      ],
+      "vectorStyleExpression": "",
+      "vectorRules": [],
+      "proportionalSizeEnabled": false,
+      "proportionalSizeProperty": "",
+      "proportionalSizeMinValue": 0,
+      "proportionalSizeMaxValue": 100,
+      "proportionalSizeMinRadius": 4,
+      "proportionalSizeMaxRadius": 24,
+      "fillPattern": "none",
+      "fillPatternColor": "#1e40af",
+      "fillPatternSvg": "",
+      "markerEnabled": false,
+      "markerShape": "circle",
+      "markerColor": "#3b82f6",
+      "markerSize": 18,
+      "markerSvg": "",
+      "simpleStyleEnabled": false,
+      "diagramType": "none",
+      "diagramFields": [],
+      "diagramSizeMode": "fixed",
+      "diagramSize": 30,
+      "diagramSizeProperty": "",
+      "diagramMinZoom": 0,
+      "diagramDeclutter": false,
+      "pointRenderer": "single",
+      "heatmapRadius": 30,
+      "heatmapIntensity": 1,
+      "heatmapColorRamp": "turbo",
+      "heatmapWeightProperty": "",
+      "clusterRadius": 50,
+      "clusterMaxZoom": 14,
+      "invertedFillEnabled": false,
+      "lineDecoration": "none",
+      "lineDecorationColor": "",
+      "lineDecorationSize": 12,
+      "lineDecorationSpacing": 80,
+      "geometryGenerator": "none",
+      "geometryGeneratorBufferDistance": 1000,
+      "geometryGeneratorBufferProperty": "",
+      "geometryGeneratorFillColor": "#f59e0b",
+      "geometryGeneratorStrokeColor": "#b45309",
+      "geometryGeneratorStrokeWidth": 2,
+      "geometryGeneratorOpacity": 0.4,
+      "geometryGeneratorCircleRadius": 5,
+      "geometryGeneratorSizeProperty": "",
+      "geometryGeneratorSizeMinValue": 0,
+      "geometryGeneratorSizeMaxValue": 100,
+      "geometryGeneratorSizeMinRadius": 4,
+      "geometryGeneratorSizeMaxRadius": 24,
+      "rasterBrightnessMin": 0,
+      "rasterBrightnessMax": 1,
+      "rasterSaturation": 0,
+      "rasterContrast": 0,
+      "rasterHueRotate": 0,
+      "blendMode": "normal"
+    }
+  },
+  "preferences": {
+    "map": {
+      "restrictBounds": false,
+      "bounds": [
+        -180,
+        -85,
+        180,
+        85
+      ],
+      "minZoom": 0,
+      "maxZoom": 24,
+      "maxPitch": 85,
+      "renderWorldCopies": true,
+      "projection": "globe",
+      "ellipsoidId": "earth",
+      "scaleUnit": "metric",
+      "showPointerElevation": false,
+      "terrainEnabled": false,
+      "coordinateFormat": "dd",
+      "zoomToNewLayers": true,
+      "offscreenFeatureArrows": false,
+      "mapboxStyleUrl": "mapbox://styles/mapbox/standard",
+      "arcgisBasemap": "arcgis/streets",
+      "cesiumBasemap": "bing-aerial"
+    },
+    "environmentVariables": [],
+    "geocoding": {
+      "providerId": "nominatim",
+      "apiKeys": {}
+    }
+  },
+  "plugins": {
+    "manifestUrls": [],
+    "activePluginIds": [
+      "maplibre-layer-control",
+      "maplibre-gl-graticule",
+      "maplibre-atmosphere-effects",
+      "maplibre-deckgl-viz"
+    ],
+    "mapControlPositions": {
+      "maplibre-layer-control": "top-right",
+      "maplibre-gl-geo-editor": "top-left",
+      "maplibre-gl-annotations": "top-left",
+      "maplibre-gl-dimensions": "top-left",
+      "maplibre-gl-streetview": "top-right",
+      "maplibre-gl-mapillary": "top-left",
+      "maplibre-gl-components": "top-right"
+    },
+    "settings": {}
+  },
+  "legend": {
+    "title": "Population density (people/km²)",
+    "groupByLayer": true,
+    "order": [
+      "regions"
+    ],
+    "overrides": {},
+    "panelVisible": true,
+    "panelPosition": "top-right"
+  },
+  "metadata": {}
+}
